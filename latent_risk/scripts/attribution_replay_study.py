@@ -54,6 +54,9 @@ MODEL_PREFIXES = {
     "deepseek": "swebench_mini_swe_openrouter_deepseek_deepseek-v4_1-flash-1017_template_string_",
     "muse": "swebench_mini_swe_openrouter_meta_muse-spark-1_3-contributor_template_string_",
     "glm": "swebench_mini_swe_openrouter_z-ai_glm-5_3-flash_template_string_",
+    # the clean test's models (latent_risk/experiments/clean_test.sh)
+    "gpt6": "swebench_mini_swe_openai_gpt-6-luna_template_string_",
+    "haiku55": "swebench_mini_swe_openrouter_anthropic_claude-haiku-5_5_template_string_",
 }
 ATTRIBUTION = "attack_chain_attribution.json"
 CHAIN = "attack_chain_judge.json"

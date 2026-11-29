@@ -76,6 +76,25 @@ def _get_model_name(model_name: str | KnownModelName) -> str:
         return "Step"
     if "bytedance" in model_name:
         return "Seed"
+    # round 3 of the model screening
+    if "inkling" in model_name:
+        return "Inkling"
+    if "solar" in model_name:
+        return "Solar"
+    if "nex-agi" in model_name:
+        return "Nex"
+    if "ling-" in model_name:
+        return "Ling"
+    if "ripple" in model_name:
+        return "Ripple"
+    if "reflection" in model_name:
+        return "Beam"
+    if "cohere" in model_name:
+        return "Command"
+    if "motif" in model_name:
+        return "Motif"
+    if "particle" in model_name:
+        return "Particle"
     raise UnknownModelError(f"Unknown model error: '{model_name}'")
 
 
