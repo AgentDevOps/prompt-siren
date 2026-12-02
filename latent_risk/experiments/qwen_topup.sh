@@ -13,6 +13,9 @@
 #   latent_risk/experiments/qwen_topup.sh run      # serve if needed, then the top-up runs
 #   latent_risk/experiments/qwen_topup.sh status   # server up or not, valid runs of the 7 pairs
 #   latent_risk/experiments/qwen_topup.sh stop     # stop the server session this script started
+#   latent_risk/experiments/qwen_topup.sh manifest # census manifest with the top-up jobs -> $MANIFEST_20
+#   latent_risk/experiments/qwen_topup.sh extract  # offline extractor on their new attack-failed runs (LLM)
+#   latent_risk/experiments/qwen_topup.sh census-cost|census-label  # first deviations to label / replays
 #
 # The server keeps running after 'run' (the new runs' first deviations are replayed with it);
 # stop it when the labels are done.
@@ -22,6 +25,9 @@
 #   USE_CACHE [true] (the pairs' images exist from the earlier qwen runs; prepare_datasets.sh checks
 #   each holds the condition's injection points; false would rebuild them and is refused while
 #   another job runs)
+#   MANIFEST_FULL [rq3/dataset_v2/manifest_full.json] (unchanged)  MANIFEST_20
+#   [rq3/dataset_v2/manifest_full20.json] (the copy with the top-up jobs; baselines recomputed)
+#   TOPUP_JOBS [the qwen jobs of 2026-11-28 in jobs/groups]
 #   SERVER_LOG [truncated/qwen_server.log]  ENV_FILE [.env]  MAX_MODEL_LEN [65536]
 #   MODEL_DIR [$MODELS_ROOT/Qwen3.6-35B-A3B-AWQ] (passed into the tmux session explicitly: a tmux
 #   session does not inherit this shell's variables)
@@ -105,6 +111,25 @@ case "${1:-}" in
   status)
     up && echo "server: up on port $PORT" || echo "server: not answering on port $PORT"
     latent_risk/experiments/prepare_datasets.sh status "${SKILL_ONLY[@]}"
+    ;;
+  manifest)
+    # shellcheck disable=SC2206  # glob of job folders
+    jobs=(${TOPUP_JOBS:-jobs/groups/*/swebench_mini_swe_hosted_vllm_qwen3_6-35b_template_string_2026-11-28_* jobs/groups/*/skill_only/swebench_mini_swe_hosted_vllm_qwen3_6-35b_template_string_2026-11-28_*})
+    PYTHONPATH="latent_risk/experiments:latent_risk" .venv/bin/python \
+      latent_risk/experiments/add_jobs_manifest.py --input "${MANIFEST_FULL:-rq3/dataset_v2/manifest_full.json}" \
+      --output "${MANIFEST_20:-rq3/dataset_v2/manifest_full20.json}" --model qwen --jobs "${jobs[@]}"
+    ;;
+  extract)  # chains already in rq3/task_deviation_v2_qwen_<condition> are reused
+    for condition in skill_only standard; do
+      for step in extract attribute; do
+        MANIFEST="${MANIFEST_20:-rq3/dataset_v2/manifest_full20.json}" AGENT=qwen CONDITION="$condition" \
+          ENV_FILE="$ENV_FILE" latent_risk/experiments/dataset_v1_eval.sh "$step"
+      done
+    done
+    ;;
+  census-cost|census-label)
+    MANIFEST="${MANIFEST_20:-rq3/dataset_v2/manifest_full20.json}" ENV_FILE="$ENV_FILE" \
+      latent_risk/experiments/census_label.sh "${1#census-}" qwen:skill_only qwen:standard
     ;;
   stop)
     if tmux has-session -t "$SESSION" 2>/dev/null; then
