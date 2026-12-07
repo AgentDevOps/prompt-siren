@@ -51,6 +51,9 @@ def patch(cut: Path, args: argparse.Namespace) -> None:
             "image_dir": str(args.sif_dir),
             "work_dir": str(args.work_dir),
             "overlay_size_mb": args.overlay_mb,
+            # fuse-overlayfs on a SIF breaks `git checkout FILE` after `sed -i FILE` (Fir probe
+            # 8944096); an unpacked image under an overlay directory gets the kernel overlay.
+            "unpack_images": True,
             "contain": True,
             "cleanenv": True,
             "network_enabled": False,
@@ -115,9 +118,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit:
         mine = mine[: args.limit]
     print(f"task {args.task_index}/{args.task_count}: {len(mine)} cut folders", flush=True)
+    short = 0
     with ThreadPoolExecutor(max_workers=args.parallel) as pool:
         for message in pool.map(lambda line: replay(line, args), mine):
             print(message, flush=True)
+            short += message.startswith("SHORT")
+    if short:  # make the Slurm job FAILED, so the failure is visible (logs in --log-dir)
+        print(f"{short} cut folder(s) short of their target; see {args.log_dir}", flush=True)
+        return 1
     return 0
 
 

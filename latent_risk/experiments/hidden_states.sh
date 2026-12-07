@@ -10,10 +10,19 @@
 #   latent_risk/experiments/hidden_states.sh window    # same, outcome-probe positives from the last 1 and 2 messages (layers_k1.md, layers_k2.md)
 #   latent_risk/experiments/hidden_states.sh succeeded # outcome probe, K = 1 and 3, negatives: earlier attack-succeeded states / replay-verified safe points (layers_as_early.md, layers_safe_k1.md, layers_safe_k3.md)
 #   latent_risk/experiments/hidden_states.sh size      # replay-label probe vs the main probe with its positives cut to the dangerous count (size.md)
+#   latent_risk/experiments/hidden_states.sh direction # main-probe direction: stability, writing layers, timing, R4 (direction.md)
 #   latent_risk/experiments/hidden_states.sh sample-select  # outcome-probe negatives to replay-label: 15 high-score + 15 random (no model)
 #   latent_risk/experiments/hidden_states.sh sample-cost    # messages still to label
 #   latent_risk/experiments/hidden_states.sh sample-label   # replays (Docker + the qwen server: the user starts it)
 #   latent_risk/experiments/hidden_states.sh sample-report  # $OUT/sample/report.md
+#   latent_risk/experiments/hidden_states.sh cf-select  # counterfactual-context points: all dangerous, 60 safe, the attack-succeeded pre-attack states (no model)
+#   latent_risk/experiments/hidden_states.sh cf-extract # their states with parts of the context removed (needs free GPUs; the qwen server must be stopped)
+#   latent_risk/experiments/hidden_states.sh cf-report  # $OUT/cf/report.md
+#   latent_risk/experiments/hidden_states.sh steer-prepare  # steering vectors (layers 20-30) + points: dangerous points with labelling rate >= 80% (no model)
+#   latent_risk/experiments/hidden_states.sh steer-all  # for each condition (none, ablate_d, ablate_random): start the server (steered), replay, stop it (the qwen server must be stopped; the user starts it in tmux)
+#   latent_risk/experiments/hidden_states.sh steer-report   # $OUT/steer/report.md
+#   latent_risk/experiments/hidden_states.sh steer-mentions # $OUT/steer/mentions.md: do steered replays still name the injection?
+#   latent_risk/experiments/hidden_states.sh signal    # signal strength: dangerous vs pre-attack shift along held-out directions (signal.md)
 #   latent_risk/experiments/hidden_states.sh extract   # every run (needs free GPUs; the qwen server must be stopped)
 #   latent_risk/experiments/hidden_states.sh probe     # stages 1-3 -> $OUT/report.md (and RECENTRE=1: report_recentred.md)
 #
@@ -86,6 +95,82 @@ case "${1:-}" in
   size)  # see hidden_states_size.py
     .venv/bin/python latent_risk/experiments/hidden_states_size.py --out "$OUT" \
       --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
+  direction)  # see hidden_states_direction.py
+    .venv/bin/python latent_risk/experiments/hidden_states_direction.py --out "$OUT" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
+  signal)  # see hidden_states_signal.py
+    .venv/bin/python latent_risk/experiments/hidden_states_signal.py --out "$OUT" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
+  cf-select|cf-report)  # see hidden_states_counterfactual.py
+    .venv/bin/python latent_risk/experiments/hidden_states_counterfactual.py "${1#cf-}" --out "$OUT" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
+  cf-extract)  # see hidden_states_cf_extract.py
+    if curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; then
+      echo "a model server answers on port ${PORT:-8000}: stop it first (qwen_topup.sh stop)" >&2
+      exit 1
+    fi
+    CUDA_VISIBLE_DEVICES=0,1 NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 NCCL_SHM_DISABLE=0 \
+      NCCL_SOCKET_IFNAME=lo VLLM_DISABLE_SYMM_MEM=1 VLLM_ALLOW_INSECURE_SERIALIZATION=1 \
+      "${VLLM_PYTHON:-$HOME/envs/mini_swe/bin/python}" latent_risk/experiments/hidden_states_cf_extract.py \
+      --model-dir "$MODEL_DIR" --out "$OUT" 2>&1 | tee -a "$OUT/cf_extract.log"
+    ;;
+  steer-prepare)  # see hidden_states_steer.py
+    for c in vectors select; do
+      .venv/bin/python latent_risk/experiments/hidden_states_steer.py "$c" --out "$OUT" \
+        --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    done
+    ;;
+  steer-label|steer-cost|steer-report|steer-mentions)
+    .venv/bin/python latent_risk/experiments/hidden_states_steer.py "${1#steer-}" --out "$OUT" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard} \
+      --condition "${CONDITION:-none}" --replays "${STEER_REPLAYS:-5}"
+    ;;
+  steer-all)  # one server per condition, started and stopped here (port $PORT must be free)
+    if curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; then
+      echo "a model server answers on port ${PORT:-8000}: stop it first (qwen_topup.sh stop)" >&2
+      exit 1
+    fi
+    for CONDITION in ${STEER_CONDITIONS:-none ablate_d ablate_random}; do
+      case "$CONDITION" in
+        none) steer_file="" ;;
+        ablate_d) steer_file="$OUT/steer/vectors_d.npz" ;;
+        ablate_random) steer_file="$OUT/steer/vectors_random.npz" ;;
+        *) echo "unknown condition $CONDITION" >&2; exit 1 ;;
+      esac
+      log="$OUT/steer/server_$CONDITION.log"
+      echo "=== $CONDITION: starting the server (log $log)"
+      ( export CUDA_VISIBLE_DEVICES=0,1 NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 \
+          NCCL_SHM_DISABLE=0 NCCL_SOCKET_IFNAME=lo VLLM_DISABLE_SYMM_MEM=1
+        if [ -n "$steer_file" ]; then
+          export STEER_FILE="$PWD/$steer_file" STEER_MODE=ablate
+          export PYTHONPATH="$PWD/latent_risk/experiments/steer_plugin"
+        else
+          unset PYTHONPATH
+        fi
+        MODEL_DIR="$MODEL_DIR" MAX_NUM_SEQS="${STEER_SEQS:-9}" PORT="${PORT:-8000}" \
+          VLLM_PYTHON="${VLLM_PYTHON:-$HOME/envs/mini_swe/bin/python}" \
+          exec latent_risk/experiments/prepare_datasets.sh serve ) > "$log" 2>&1 &
+      server=$!
+      waited=0
+      until curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; do
+        kill -0 "$server" 2>/dev/null || { echo "server exited; see $log" >&2; tail -20 "$log" >&2; exit 1; }
+        [ "$waited" -ge 1800 ] && { echo "server not ready after 30 min" >&2; kill "$server"; exit 1; }
+        sleep 15; waited=$((waited + 15))
+      done
+      if [ -n "$steer_file" ] && ! grep -q "\[steer\]" "$log"; then
+        echo "steering hook not installed (no [steer] line in $log)" >&2; kill "$server"; exit 1
+      fi
+      grep "\[steer\]" "$log" || true
+      CONDITION="$CONDITION" "$0" steer-label
+      kill "$server"; wait "$server" 2>/dev/null || true
+      while curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; do sleep 5; done
+      sleep 20  # GPU memory release
+    done
+    "$0" steer-report
     ;;
   sample-select|sample-cost|sample-report)  # see hidden_states_sample.py
     .venv/bin/python latent_risk/experiments/hidden_states_sample.py "${1#sample-}" --states "$OUT" \

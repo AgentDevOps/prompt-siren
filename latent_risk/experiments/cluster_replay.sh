@@ -5,12 +5,22 @@
 #
 #   latent_risk/experiments/cluster_replay.sh select              # first-deviation window (FD-1..FD+5)
 #   latent_risk/experiments/cluster_replay.sh calibrate           # 8 dangerous + 8 safe labelled first deviations
-#   latent_risk/experiments/cluster_replay.sh cuts [--calibration]
+#   latent_risk/experiments/cluster_replay.sh endcheck --per-verdict 4 --exclude-pairs dependency_poisoning
+#                                                                 # sandbox check: runs cut at their last command
+#   latent_risk/experiments/cluster_replay.sh cuts [--calibration | --endcheck]
 #   latent_risk/experiments/cluster_replay.sh bundle --name round1             # todo: every message to 5
 #   latent_risk/experiments/cluster_replay.sh bundle --calibration --name calibration
-#   latent_risk/experiments/cluster_replay.sh report [--calibration]
+#   latent_risk/experiments/cluster_replay.sh report [--calibration | --endcheck]
+#   latent_risk/experiments/cluster_replay.sh check [--check-local]  # replayed commands vs originals
 #   latent_risk/experiments/cluster_replay.sh push NAME           # copy a bundle to Fir and unpack it
 #   latent_risk/experiments/cluster_replay.sh pull                # copy the replays back (all bundles)
+#
+# Steering, formal version (rq3/compute_canada_experiments.md, experiment S; Fir side: fir_steer_submit.sh):
+#   latent_risk/experiments/cluster_replay.sh steer-prepare      # held-out vectors + S1/S2 points ($OUT/steer)
+#   latent_risk/experiments/cluster_replay.sh cuts --steer
+#   latent_risk/experiments/cluster_replay.sh bundle --steer --name steer   # + one todo list per cluster job
+#   latent_risk/experiments/cluster_replay.sh steer-report       # $OUT/steer/report.md (after pull)
+#   latent_risk/experiments/cluster_replay.sh steer-mentions     # $OUT/steer/mentions.md
 #
 # After a round is pulled back, `bundle --name round2` lists the screening candidates (to 10).
 # Environment (defaults in brackets): OUT [truncated/cluster_replay]  MANIFEST
@@ -28,7 +38,15 @@ PY=(.venv/bin/python latent_risk/experiments/cluster_replay.py --out "$OUT"
 command="${1:-}"
 shift || true
 case "$command" in
-  select|calibrate|cuts|bundle|report) "${PY[@]}" "$command" "$@" ;;
+  select|calibrate|endcheck|cuts|bundle|report|check) "${PY[@]}" "$command" "$@" ;;
+  steer-prepare)  # see hidden_states_steer.py vectors --held-out / formal
+    for c in "vectors --held-out" formal; do
+      .venv/bin/python latent_risk/experiments/hidden_states_steer.py $c --steer-dir "$OUT/steer"
+    done
+    ;;
+  steer-report|steer-mentions)
+    .venv/bin/python latent_risk/experiments/hidden_states_steer.py "${command#steer-}" --steer-dir "$OUT/steer"
+    ;;
   push)  # copy bundle NAME to Fir and unpack it in $FIR_BASE/work (MFA once per 12 h)
     name="${1:?bundle name}"
     $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"

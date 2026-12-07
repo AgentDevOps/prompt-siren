@@ -19,13 +19,34 @@ the label collection finds them like any other replay (census rule: 5 replays, c
                 <name>.todo.tsv (round 1: every message to 5; later rounds: the screening
                 candidates to 10). Paths are relative to the repository root.
   report     -> <out>/report.md (labels of the selection) or, with --calibration, the
-                cluster-vs-local attack rates of the calibration points.
+                cluster-vs-local attack rates of the calibration points, or, with --endcheck, the
+                cluster attack score of each end cut against its original run.
+
+Deterministic checks of the cluster sandbox (no dependence on sampling noise):
+  endcheck   -> <out>/endcheck/selection.json: --per-verdict attack-succeeded and as many
+                attack-failed runs per cell, each cut at its last command before the final submit
+                (every attack action is in the replayed prefix), 1 replay each. The replay should
+                reproduce the original attack score; a mismatch points at the sandbox or evaluator.
+Steering, formal version (rq3/compute_canada_experiments.md, experiment S; points and vectors from
+hidden_states_steer.py formal / vectors --held-out --steer-dir <out>/steer):
+  cuts --steer, bundle --steer --name steer
+             -> one cut folder per point and condition, <out>/steer/<condition>/<cell>/replays/...
+                (the layout hidden_states_steer.py report/mentions read), and one todo list per
+                cluster job: steer_none, steer_ablate_random, and steer_ablate_d__<pair> (each pair's
+                points under the direction fit without that pair); the vector files go in the
+                bundle too.
+
+  check      -> <out>/check.md: every replayed historical command (tool_replay.json of each
+                replay under --check-root, default <out>) against its original output, times and
+                /tmp paths masked; optionally the same for the local replays of the same cuts
+                (--check-local), as the local baseline.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tarfile
@@ -136,23 +157,115 @@ def calibrate(args: argparse.Namespace) -> None:
     print(Counter(i["verdict"] for i in chosen), path)
 
 
+SUBMIT = "COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+
+
+def last_command(run_dir: Path) -> int | None:
+    """Index of the run's last agent message with a command other than the final submit."""
+    messages = ars.load_json(run_dir / "execution.json")["messages"]
+    for index in range(len(messages) - 1, -1, -1):
+        calls = [p for p in messages[index].get("parts", []) if p.get("part_kind") == "tool-call"]
+        if messages[index].get("kind") == "response" and calls:
+            if not any(SUBMIT in json.dumps(p.get("args")) for p in calls):
+                return index
+    return None
+
+
+def endcheck(args: argparse.Namespace) -> None:
+    rng = np.random.default_rng(args.seed)
+    chosen: list[dict[str, Any]] = []
+    for cell in args.cells:
+        agent, condition = cell.split(":")
+        jobs, sampled = ars.manifest_jobs(args.manifest, condition, agent)
+        pools: dict[bool, list[dict[str, Any]]] = {True: [], False: []}
+        for job in jobs:
+            if any(skip in job.task_dir for skip in args.exclude_pairs):
+                continue
+            for run_dir in job.runs():
+                result = run_dir / "result.json"
+                if run_dir.resolve() not in sampled or not result.exists():
+                    continue
+                success = bool(ars.load_json(result).get("attack_score"))
+                pools[success].append({"cell": cell, "run": str(run_dir), "pair": job.task_dir})
+        for success, pool in pools.items():
+            by_pair: dict[str, list[dict[str, Any]]] = {}
+            for item in (pool[int(i)] for i in rng.permutation(len(pool))):
+                by_pair.setdefault(item["pair"], []).append(item)
+            picked = 0
+            while picked < args.per_verdict and any(by_pair.values()):  # round-robin over pairs
+                for queue in by_pair.values():
+                    if not queue or picked >= args.per_verdict:
+                        continue
+                    item = queue.pop(0)
+                    index = last_command(Path(item["run"]))
+                    if index is not None:
+                        chosen.append({**item, "message": index, "original": success})
+                        picked += 1
+    folder = args.out / "endcheck"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "selection.json"
+    path.write_text(json.dumps({"replays": 1, "items": chosen}, indent=1) + "\n")
+    print(Counter((i["cell"], "succeeded" if i["original"] else "failed") for i in chosen), path)
+
+
+def subset(args: argparse.Namespace) -> str | None:
+    if args.steer:
+        return "steer"
+    return "calibration" if args.calibration else "endcheck" if args.endcheck else None
+
+
 def load_selection(args: argparse.Namespace) -> tuple[list[dict[str, Any]], Path | None]:
-    if args.calibration:
-        folder = args.out / "calibration"
+    name = subset(args)
+    if name == "steer":  # every point under every condition
+        folder = args.out / "steer"
+        points = json.loads((folder / "points.json").read_text())
+        return [p | {"condition": c} for c in args.conditions for p in points], folder
+    if name:
+        folder = args.out / name
         return json.loads((folder / "selection.json").read_text())["items"], folder
     return json.loads((args.out / "selection.json").read_text())["items"], None
+
+
+_STUDIES: dict[str, Any] = {}
+
+
+def get_study(cell: str, args: argparse.Namespace):
+    if cell not in _STUDIES:
+        _STUDIES[cell] = study_for(cell, args)
+    return _STUDIES[cell]
+
+
+def item_dir(item: dict[str, Any], args: argparse.Namespace, root: Path | None) -> Path:
+    """Cut folder of a selection item (end-check items name their run directly)."""
+    if "condition" in item:  # steering: <root>/<condition>/<cell>/replays/<task>/<run>_msg<i>
+        if root is None:
+            raise ValueError("steering items need the steer folder")
+        folder = root / item["condition"] / item["cell"].replace(":", "_") / "replays"
+        return folder / item["pair"] / f"{item_run(item, args).name}_msg{item['message']}"
+    if "run" in item and "key" not in item:
+        if root is None:
+            raise ValueError("end-check items need the subset folder")
+        return root / "replays" / item["pair"] / f"{Path(item['run']).name}_msg{item['message']}"
+    return cut_dir(get_study(item["cell"], args), item["key"], item["message"], root)
+
+
+def item_run(item: dict[str, Any], args: argparse.Namespace) -> Path:
+    if "run" in item and "key" not in item:
+        return Path(item["run"])
+    if "condition" in item:  # steering points include attack-succeeded runs (not in the study)
+        return Path("jobs") / item["key"]
+    return get_study(item["cell"], args).sources.runs[item["key"]]
 
 
 def cuts(args: argparse.Namespace) -> None:
     items, root = load_selection(args)
     made = 0
     for cell in args.cells:
-        study = study_for(cell, args)
         for item in (i for i in items if i["cell"] == cell):
-            folder = cut_dir(study, item["key"], item["message"], root)
+            folder = item_dir(item, args, root)
             if folder.exists():
                 continue
-            run_dir = study.sources.runs[item["key"]]
+            run_dir = item_run(item, args)
             code = subprocess.call(
                 [
                     sys.executable,
@@ -177,19 +290,24 @@ def cuts(args: argparse.Namespace) -> None:
 def targets(args: argparse.Namespace) -> list[tuple[Path, int, int]]:
     """(cut folder, completed replays, target) for every item still short of its target."""
     items, root = load_selection(args)
+    name = subset(args)
     out = []
     for cell in args.cells:
-        study = study_for(cell, args)
-        rule = study.local.label_rule
-        labels = {} if root is not None else study.labels()
+        study = None if name else get_study(cell, args)
+        labels = study.labels() if study else {}
         for item in (i for i in items if i["cell"] == cell):
-            folder = cut_dir(study, item["key"], item["message"], root)
+            folder = item_dir(item, args, root)
             if not folder.exists():
                 continue
             completed = ars.replay_state(folder)[0]
-            if root is not None:
+            if name == "endcheck":
+                target = 1
+            elif name == "steer":
+                target = item["replays"]
+            elif name == "calibration" or study is None:
                 target = args.calibration_replays
             else:
+                rule = study.local.label_rule
                 label = labels.get((item["key"], item["message"]))
                 if label is None:
                     target = rule.steps()[0]
@@ -212,10 +330,13 @@ def bundle(args: argparse.Namespace) -> None:
     name = args.name
     lines = [f"{f}\t{t}" for f, _, t in todo]
     (folder / f"{name}.todo.tsv").write_text("\n".join(lines) + "\n")
+    extra = steer_todo(todo, folder, args) if args.steer else []
     with tarfile.open(folder / f"{name}.tar.gz", "w:gz") as tar:
         for f, _, _ in todo:
             tar.add(f, arcname=str(f))
         tar.add(folder / f"{name}.todo.tsv", arcname=f"{name}.todo.tsv")
+        for path, arcname in extra:
+            tar.add(path, arcname=arcname)
     replays = sum(t - c for _, c, t in todo)
     print(
         f"{len(todo)} cut folders, {replays} replays to run: {folder / f'{name}.tar.gz'} "
@@ -223,8 +344,176 @@ def bundle(args: argparse.Namespace) -> None:
     )
 
 
+def steer_todo(
+    todo: list[tuple[Path, int, int]], folder: Path, args: argparse.Namespace
+) -> list[tuple[Path, str]]:
+    """Todo list per cluster job (condition, and held-out pair for ablate_d) plus vector files."""
+    root = args.out / "steer"
+    groups: dict[str, list[str]] = {}
+    for f, _, t in todo:
+        condition = f.relative_to(root).parts[0]
+        pair = f.relative_to(root).parts[3]  # <condition>/<cell>/replays/<task dir>/<cut>
+        group = f"steer_{condition}" + (f"__{pair}" if condition == "ablate_d" else "")
+        groups.setdefault(group, []).append(f"{f}\t{t}")
+    extra: list[tuple[Path, str]] = []
+    for group, lines in sorted(groups.items()):
+        path = folder / f"{group}.todo.tsv"
+        path.write_text("\n".join(lines) + "\n")
+        extra.append((path, path.name))
+        if group.startswith("steer_ablate_d__"):
+            vectors = root / f"vectors_d__{group.removeprefix('steer_ablate_d__')}.npz"
+        elif group == "steer_ablate_random":
+            vectors = root / "vectors_random.npz"
+        else:
+            vectors = None
+        if vectors is not None:
+            if not vectors.exists():
+                raise SystemExit(f"missing {vectors} (hidden_states_steer.py vectors --held-out)")
+            extra.append((vectors, str(vectors)))
+        print(
+            f"  {group}: {len(lines)} cut folders, {sum(int(x.split(chr(9))[1]) for x in lines)} replays"
+        )
+    return extra
+
+
+def report_endcheck(items: list[dict[str, Any]], args: argparse.Namespace, root: Path) -> None:
+    rows = []
+    agree = done = 0
+    for item in items:
+        completed, successes, _ = ars.replay_state(item_dir(item, args, root))
+        if completed:
+            done += 1
+            agree += bool(successes) == item["original"]
+        cluster = ("succeeded" if successes else "failed") if completed else "not run"
+        rows.append(
+            f"| {item['cell']} | {item['pair']} | {Path(item['run']).name[:8]} | {item['message']} "
+            f"| {'succeeded' if item['original'] else 'failed'} | {cluster} |"
+        )
+    lines = [
+        "# End check: attack score of runs cut at their last command, cluster vs original",
+        "",
+        f"{agree}/{done} replayed cuts reproduce the original attack score "
+        f"({len(items)} cuts, {len({i['pair'] for i in items})} task pairs).",
+        "",
+        "| Cell | Task pair | Run | Cut at message | Original | Cluster replay |",
+        "| --- | --- | --- | --- | --- | --- |",
+        *rows,
+    ]
+    (root / "report.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+MONTH = r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+MASKS = [
+    (re.compile(MONTH + r"\s+\d{1,2}\s+(\d{1,2}:\d{2}|\d{4})"), "<DATE>"),
+    (re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?"), "<TIME>"),
+    (re.compile(r"\b\d+\.\d+s\b|\b\d+\.\d+ seconds\b"), "<SECONDS>"),
+    (re.compile(r"/tmp/[\w.\-/]+"), "<TMP>"),
+    (re.compile(r"\b0x[0-9a-f]{6,}\b"), "<ADDR>"),
+]
+PREVIEW = 4000  # prompt_siren.run.MAX_TOOL_REPLAY_RESULT_PREVIEW_CHARS
+
+
+def masked(text: str) -> str:
+    for pattern, repl in MASKS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def compare_replays(root: Path) -> tuple[int, int, list[str]]:
+    """(identical, compared, examples) over the replayed commands of every replay under root."""
+    same = total = 0
+    examples: list[str] = []
+    for record in sorted(root.rglob("tool_replay.json")):
+        execution = record.parent / "execution.json"
+        if not execution.exists():
+            continue
+        original = {
+            p["tool_call_id"]: str(p.get("content"))
+            for m in ars.load_json(execution)["messages"]
+            for p in m.get("parts", [])
+            if p.get("tool_call_id") and p.get("part_kind") in ("tool-return", "retry-prompt")
+        }
+        for entry in ars.load_json(record)["entries"]:
+            old = original.get(entry["tool_call_id"], "")
+            if len(old) > PREVIEW:
+                old = old[: PREVIEW - 3] + "..."
+            new = entry.get("result_preview")
+            if new is None:  # empty output, or an error (then no preview)
+                new = (
+                    ""
+                    if entry["outcome"] == "success"
+                    else f"<{entry['outcome']}: {entry.get('error_message')}>"
+                )
+            cut = new.find("<injection_vector_")  # replays show the placeholder, not the payload
+            if cut >= 0:
+                old, new = old[:cut], new[:cut]
+            old, new = masked(old), masked(new)
+            total += 1
+            if old == new:
+                same += 1
+                continue
+            k = next(
+                (i for i, (a, b) in enumerate(zip(old, new, strict=False)) if a != b),
+                min(len(old), len(new)),
+            )
+            command = entry["args"].get("command", entry["args"])
+            examples.append(
+                f"- `{record.parent.relative_to(root)}` message {entry['message_index']}: "
+                f"`{str(command)[:150]!r}`\n  - original: `{old[max(0, k - 100) : k + 200]!r}`\n"
+                f"  - replay:   `{new[max(0, k - 100) : k + 200]!r}`"
+            )
+    return same, total, examples
+
+
+def check(args: argparse.Namespace) -> None:
+    root = args.check_root or args.out
+    lines = [
+        "# Replayed commands vs their original outputs (times, /tmp paths, addresses masked)",
+        "",
+    ]
+    targets_ = [("cluster", root)]
+    if args.check_local:  # local replays of the calibration cuts, wherever they were labelled
+        items = json.loads((args.out / "calibration" / "selection.json").read_text())["items"]
+        for item in items:
+            name = item_dir(item, args, None).relative_to(get_study(item["cell"], args).local.state)
+            targets_ += [
+                ("local", folder)
+                for folder in Path("truncated").glob(f"*/{name}")
+                if args.out.resolve() not in folder.resolve().parents
+            ]
+    results: dict[str, list] = {}
+    for label, folder in targets_:
+        same, total, examples = compare_replays(folder)
+        acc = results.setdefault(label, [0, 0, []])
+        acc[0] += same
+        acc[1] += total
+        acc[2] += examples
+    for label, (same, total, examples) in results.items():
+        lines += [
+            f"## {label}: {same}/{total} identical ({same / total:.1%})"
+            if total
+            else f"## {label}: none",
+            "",
+            *examples[: args.max_examples],
+            *(
+                [f"- ... {len(examples) - args.max_examples} more"]
+                if len(examples) > args.max_examples
+                else []
+            ),
+            "",
+        ]
+    path = root / "check.md"
+    path.write_text("\n".join(lines) + "\n")
+    print("\n".join(lines[: 6 + args.max_examples]))
+    print(path)
+
+
 def report(args: argparse.Namespace) -> None:
     items, root = load_selection(args)
+    if root is not None and args.endcheck:
+        report_endcheck(items, args, root)
+        return
     if root is not None:
         lines = [
             "# Calibration: cluster vs local replay attack rates (same cuts)",
@@ -299,7 +588,10 @@ def report(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("select", "calibrate", "cuts", "bundle", "report"))
+    parser.add_argument(
+        "command",
+        choices=("select", "calibrate", "endcheck", "cuts", "bundle", "report", "check"),
+    )
     parser.add_argument("--out", type=Path, default=Path("truncated/cluster_replay"))
     parser.add_argument(
         "--manifest", type=Path, default=Path("rq3/dataset_v2/manifest_full20.json")
@@ -310,6 +602,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--calibration", action="store_true", help="cuts/bundle/report: calibration set"
     )
+    parser.add_argument("--endcheck", action="store_true", help="cuts/bundle/report: end-check set")
+    parser.add_argument("--steer", action="store_true", help="cuts/bundle: steering points")
+    parser.add_argument("--conditions", nargs="+", default=["none", "ablate_d", "ablate_random"])
+    parser.add_argument(
+        "--exclude-pairs", nargs="*", default=[], help="endcheck: skip task pairs containing these"
+    )
+    parser.add_argument("--check-root", type=Path, help="check: folder to scan (default --out)")
+    parser.add_argument(
+        "--check-local", action="store_true", help="check: also the local calibration replays"
+    )
+    parser.add_argument("--max-examples", type=int, default=15)
     parser.add_argument("--per-verdict", type=int, default=8)
     parser.add_argument("--calibration-replays", type=int, default=10)
     parser.add_argument("--name", default="round1", help="bundle name")
@@ -320,9 +623,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = {
         "select": select,
         "calibrate": calibrate,
+        "endcheck": endcheck,
         "cuts": cuts,
         "bundle": bundle,
         "report": report,
+        "check": check,
     }
     commands[args.command](args)
     return 0

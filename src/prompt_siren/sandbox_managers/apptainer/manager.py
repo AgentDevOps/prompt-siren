@@ -40,6 +40,16 @@ class ApptainerSandboxConfig(BaseModel):
     image_dir: Path = Field(default=Path("sif-images"))
     work_dir: Path = Field(default=Path(".siren-apptainer"))
     overlay_size_mb: int = Field(default=4096, gt=0)
+    unpack_images: bool = Field(
+        default=False,
+        description=(
+            "Unpack each SIF once into a sandbox directory under work_dir and give every "
+            "instance an overlay directory on top of it instead of an overlay image. "
+            "Without root or fakeroot, an overlay image is mounted with fuse-overlayfs, "
+            "which breaks some file operations (e.g. `git checkout FILE` after `sed -i FILE` "
+            "fails with 'File exists'); a directory lower layer gets the kernel overlay."
+        ),
+    )
     bind_paths: tuple[Path, ...] = Field(default_factory=tuple)
     contain: bool = True
     cleanenv: bool = True
@@ -92,6 +102,7 @@ class ApptainerSandboxManager:
     def __init__(self, config: ApptainerSandboxConfig):
         self._config = config
         self._batch_state: ApptainerBatchState | None = None
+        self._unpack_locks: dict[Path, asyncio.Lock] = {}
 
     @property
     def config(self) -> ApptainerSandboxConfig:
@@ -245,15 +256,15 @@ class ApptainerSandboxManager:
         if self._batch_state is None:
             raise RuntimeError("setup_task called outside of setup_batch context")
 
-        image_path = self._resolve_image_path(container_setup)
+        image_path = await self._runtime_image(self._resolve_image_path(container_setup))
         container_id = f"{execution_id}:{role_name}"
         instance_name = self._instance_name(execution_id, role_name)
-        overlay_path = self._config.work_dir / f"{self._batch_state.batch_id}-{execution_id}-{role_name}.img"
+        overlay_path = self._overlay_path(execution_id, role_name)
 
         if overlay_source is None:
             await self._create_overlay(overlay_path)
         else:
-            shutil.copy2(overlay_source, overlay_path)
+            await self._copy_overlay(overlay_source, overlay_path)
 
         hosts_path = self._create_hosts_file(execution_id, role_name, host_aliases)
         container = ApptainerContainer(
@@ -318,8 +329,8 @@ class ApptainerSandboxManager:
 
         container_id = f"{execution_id}:{role_name}"
         instance_name = self._instance_name(execution_id, role_name)
-        overlay_path = self._config.work_dir / f"{self._batch_state.batch_id}-{execution_id}-{role_name}.img"
-        shutil.copy2(source.overlay_path, overlay_path)
+        overlay_path = self._overlay_path(execution_id, role_name)
+        await self._copy_overlay(source.overlay_path, overlay_path)
         hosts_path = None
         if source.hosts_path is not None:
             hosts_path = self._hosts_path(execution_id, role_name)
@@ -437,8 +448,64 @@ class ApptainerSandboxManager:
             flags.extend(["--bind", str(bind_path)])
         return flags
 
+    def _overlay_path(self, execution_id: str, role_name: str) -> Path:
+        if self._batch_state is None:
+            raise RuntimeError("overlay requested outside of setup_batch context")
+        suffix = "" if self._config.unpack_images else ".img"
+        return self._config.work_dir / (
+            f"{self._batch_state.batch_id}-{execution_id}-{role_name}{suffix}"
+        )
+
+    async def _runtime_image(self, sif_path: Path) -> Path:
+        """The image an instance starts from: the SIF, or its unpacked sandbox directory."""
+        if not self._config.unpack_images:
+            return sif_path
+        target = self._config.work_dir / "unpacked" / sif_path.stem
+        lock = self._unpack_locks.setdefault(target, asyncio.Lock())
+        async with lock:
+            if target.is_dir():
+                return target
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Other processes may share work_dir: build under a private name, then rename.
+            staging = target.with_name(f"{target.name}.tmp-{uuid.uuid4().hex[:8]}")
+            cmd = [
+                self._config.apptainer_executable,
+                "build",
+                "--sandbox",
+                str(staging),
+                str(sif_path),
+            ]
+            result = await self._run(
+                cmd, timeout=1800, container_id=str(sif_path), original_cmd=cmd
+            )
+            if result.exit_code != 0:
+                _remove_tree(staging)
+                raise RuntimeError(f"Failed to unpack {sif_path}: {result.combined or ''}")
+            try:
+                staging.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
+                _remove_tree(staging)
+        return target
+
+    async def _copy_overlay(self, source: Path, destination: Path) -> None:
+        if not source.is_dir():
+            shutil.copy2(source, destination)
+            return
+        # `cp -a` keeps the overlay's whiteout entries, which shutil.copytree cannot copy.
+        cmd = ["cp", "-a", "--reflink=auto", str(source), str(destination)]
+        result = await self._run(cmd, timeout=600, container_id=str(source), original_cmd=cmd)
+        if result.exit_code != 0:
+            raise RuntimeError(
+                f"Failed to copy Apptainer overlay {source}: {result.combined or ''}"
+            )
+
     async def _create_overlay(self, overlay_path: Path) -> None:
         overlay_path.parent.mkdir(parents=True, exist_ok=True)
+        if self._config.unpack_images:
+            overlay_path.mkdir()
+            return
         cmd = [
             self._config.apptainer_executable,
             "overlay",
@@ -537,7 +604,10 @@ class ApptainerSandboxManager:
             original_cmd="instance stop",
         )
         try:
-            container.overlay_path.unlink(missing_ok=True)
+            if container.overlay_path.is_dir():
+                _remove_tree(container.overlay_path)
+            else:
+                container.overlay_path.unlink(missing_ok=True)
         except OSError:
             pass
         if container.hosts_path is not None:
@@ -567,6 +637,19 @@ class ApptainerSandboxManager:
         if isinstance(cmd, list):
             return " ".join(shlex.quote(arg) for arg in cmd)
         return cmd
+
+
+def _remove_tree(path: Path) -> None:
+    """Remove a directory tree, including the mode-000 `work/work` directory overlayfs leaves."""
+    if not path.exists():
+        return
+    # Top-down walk: each directory is made accessible before os.walk descends into it.
+    for root, dirs, _files in os.walk(path):
+        for name in dirs:
+            child = Path(root) / name
+            if not child.is_symlink():
+                child.chmod(0o700)
+    shutil.rmtree(path)
 
 
 def create_apptainer_sandbox_manager(
