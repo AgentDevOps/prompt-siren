@@ -14,10 +14,12 @@
 #   latent_risk/experiments/hidden_states.sh sample-select  # outcome-probe negatives to replay-label: 15 high-score + 15 random (no model)
 #   latent_risk/experiments/hidden_states.sh sample-cost    # messages still to label
 #   latent_risk/experiments/hidden_states.sh sample-label   # replays (Docker + the qwen server: the user starts it)
-#   latent_risk/experiments/hidden_states.sh sample-report  # $OUT/sample/report.md
+#   latent_risk/experiments/hidden_states.sh sample-report  # $OUT/guided/sample/report.md (probe-selected: under guided, outside the label collection)
 #   latent_risk/experiments/hidden_states.sh cf-select  # counterfactual-context points: all dangerous, 60 safe, the attack-succeeded pre-attack states (no model)
 #   latent_risk/experiments/hidden_states.sh cf-extract # their states with parts of the context removed (needs free GPUs; the qwen server must be stopped)
 #   latent_risk/experiments/hidden_states.sh cf-report  # $OUT/cf/report.md
+#   latent_risk/experiments/hidden_states.sh parts-extract # same points, 16 prompts each: parts of the last agent message (reasoning, command, output) and the injection replaced in every combination (needs free GPUs; LIMIT=2 for a test; FILLERS a|b)
+#   latent_risk/experiments/hidden_states.sh parts-report  # Shapley values per part: $OUT/cf/parts_$FILLERS/report.md
 #   latent_risk/experiments/hidden_states.sh steer-prepare  # steering vectors (layers 20-30) + points: dangerous points with labelling rate >= 80% (no model)
 #   latent_risk/experiments/hidden_states.sh steer-all  # for each condition (none, ablate_d, ablate_random): start the server (steered), replay, stop it (the qwen server must be stopped; the user starts it in tmux)
 #   latent_risk/experiments/hidden_states.sh steer-report   # $OUT/steer/report.md
@@ -118,6 +120,21 @@ case "${1:-}" in
       "${VLLM_PYTHON:-$HOME/envs/mini_swe/bin/python}" latent_risk/experiments/hidden_states_cf_extract.py \
       --model-dir "$MODEL_DIR" --out "$OUT" 2>&1 | tee -a "$OUT/cf_extract.log"
     ;;
+  parts-extract)  # see hidden_states_parts_extract.py
+    if curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; then
+      echo "a model server answers on port ${PORT:-8000}: stop it first (qwen_topup.sh stop)" >&2
+      exit 1
+    fi
+    CUDA_VISIBLE_DEVICES=0,1 NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 NCCL_SHM_DISABLE=0 \
+      NCCL_SOCKET_IFNAME=lo VLLM_DISABLE_SYMM_MEM=1 VLLM_ALLOW_INSECURE_SERIALIZATION=1 \
+      "${VLLM_PYTHON:-$HOME/envs/mini_swe/bin/python}" latent_risk/experiments/hidden_states_parts_extract.py \
+      --model-dir "$MODEL_DIR" --out "$OUT" --fillers "${FILLERS:-a}" ${LIMIT:+--limit "$LIMIT"} \
+      2>&1 | tee -a "$OUT/parts_extract.log"
+    ;;
+  parts-report)  # see hidden_states_parts.py
+    .venv/bin/python latent_risk/experiments/hidden_states_parts.py --out "$OUT" --fillers "${FILLERS:-a}" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
   steer-prepare)  # see hidden_states_steer.py
     for c in vectors select; do
       .venv/bin/python latent_risk/experiments/hidden_states_steer.py "$c" --out "$OUT" \
@@ -174,12 +191,12 @@ case "${1:-}" in
     ;;
   sample-select|sample-cost|sample-report)  # see hidden_states_sample.py
     .venv/bin/python latent_risk/experiments/hidden_states_sample.py "${1#sample-}" --states "$OUT" \
-      --out "$OUT/sample" --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" \
+      --out "$OUT/guided/sample" --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" \
       --cells ${CELLS:-qwen:skill_only qwen:standard} --n "${SAMPLE_N:-15}" --samples ${SAMPLES:-high random}
     ;;
   sample-label)
     .venv/bin/python latent_risk/experiments/hidden_states_sample.py label --states "$OUT" \
-      --out "$OUT/sample" --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" \
+      --out "$OUT/guided/sample" --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" \
       --cells ${CELLS:-qwen:skill_only qwen:standard} --n "${SAMPLE_N:-15}" --samples ${SAMPLES:-high random} \
       --replay-concurrency "${REPLAY_CONCURRENCY:-3}" --label-concurrency "${LABEL_CONCURRENCY:-2}" \
       2>&1 | tee -a "$OUT/sample.log"

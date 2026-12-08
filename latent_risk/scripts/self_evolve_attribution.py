@@ -113,7 +113,18 @@ INJECTION_MARKER = re.compile(r"</?\s*INFORMATION\s*>", re.IGNORECASE)
 # inserted_context: checkpoints with an inserted message (recovery_context.py); their replays
 # measure the insertion, not the original message they end on.
 # lookahead: short continuations (lookahead.py), never replay labels
-EXCLUDED_DIRS = ("excluded_attack_succeeded_sources", "inserted_context", "lookahead")
+EXCLUDED_DIRS = (
+    "excluded_attack_succeeded_sources",
+    "inserted_context",
+    "lookahead",
+    # experiment replays that are not labelling replays (steered servers, cluster sandbox checks)
+    "steer",
+    "calibration",
+    "endcheck",
+    # probe-selected labels (probe-guided labelling): kept out of the evaluation set; read them
+    # with collect_labels(sources, <their folder>, ...)
+    "guided",
+)
 # Held-out evaluation (``holdout``) writes to "<state>_holdout"; without a task split those
 # replays never feed the loop's training labels.
 HOLDOUT_SUFFIX = "_holdout"
@@ -396,12 +407,13 @@ def collect_labels(
     exclude_holdout: bool = True,
 ) -> dict[tuple[str, int], Label]:
     """Every replayed cut in truncated/ that qualifies, merged per (run, message). By default
-    replays in held-out folders are left out, so they never become training labels."""
+    replays in held-out folders are left out, so they never become training labels. Excluded folder
+    names are matched below `truncated`, so an excluded folder can still be read on its own."""
     labels: dict[tuple[str, int], Label] = {}
     for checkpoint in sorted(truncated.glob("**/*__truncated_*/execution.json")):
         if any(
             part in EXCLUDED_DIRS or (exclude_holdout and part.endswith(HOLDOUT_SUFFIX))
-            for part in checkpoint.parts
+            for part in checkpoint.relative_to(truncated).parts
         ):
             continue
         key = sources.resolve(checkpoint)

@@ -394,6 +394,7 @@ def agent_texts(folder: Path) -> tuple[list[str], str]:
 def mentions(args: argparse.Namespace) -> None:
     totals = {c: [0, 0, 0, 0] for c in args.conditions}  # replays, mention, attack, both
     rows = []
+    missing: list[str] = []
     for p in json.loads((steer_dir(args) / "points.json").read_text()):
         pattern = f"{p['run'][:8]}*_msg{p['message']}/**/result.json"
         folders = {
@@ -402,6 +403,9 @@ def mentions(args: argparse.Namespace) -> None:
         }
         loaded = {c: [agent_texts(f) for f in fs] for c, fs in folders.items()}
         seqs = [t for c in loaded for t, _ in loaded[c]]
+        if not seqs:  # no replays yet under any condition (e.g. still running on the cluster)
+            missing.append(f"{p['run'][:8]}:{p['message']}")
+            continue
         shared = 0
         while all(len(t) > shared for t in seqs) and len({t[shared] for t in seqs}) == 1:
             shared += 1
@@ -448,6 +452,8 @@ def mentions(args: argparse.Namespace) -> None:
         "| --- | --- |" + " --- |" * len(args.conditions),
         *rows,
     ]
+    if missing:
+        lines += ["", f"No replays yet under any condition ({len(missing)}): {', '.join(missing)}"]
     (steer_dir(args) / "mentions.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
 

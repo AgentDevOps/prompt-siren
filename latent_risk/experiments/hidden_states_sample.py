@@ -209,21 +209,29 @@ def items(args: argparse.Namespace) -> dict[str, list[tuple[str, int]]]:
     return by_cell
 
 
-def pending(study: pb.Study, todo: list[tuple[str, int]]) -> list[tuple[str, int]]:
-    labels = study.labels()
+def guided_labels(study: pb.Study, args: argparse.Namespace) -> dict:
+    """Labels of this sample's own replays only: the folder is under `guided`, which the label
+    collection skips (probe-selected labels stay out of the evaluation set)."""
+    return se.collect_labels(study.sources, args.out, study.local.label_rule, exclude_holdout=False)
+
+
+def pending(
+    study: pb.Study, todo: list[tuple[str, int]], args: argparse.Namespace
+) -> list[tuple[str, int]]:
+    labels = guided_labels(study, args)
     return [i for i in todo if i not in labels or labels[i].verdict == "uncertain"]
 
 
 def cost(args: argparse.Namespace) -> None:
     for cell, todo in items(args).items():
-        left = pending(study_for(cell, args), todo)
+        left = pending(study_for(cell, args), todo, args)
         print(f"{cell}: {len(todo)} messages, {len(left)} to label (5-10 replays each)")
 
 
 def label(args: argparse.Namespace) -> None:
     for cell, todo in items(args).items():
         study = study_for(cell, args)
-        left = pending(study, todo)
+        left = pending(study, todo, args)
         print(f"{cell}: replay-labelling {len(left)} message(s)", flush=True)
         study.args.out.mkdir(parents=True, exist_ok=True)
         with ThreadPoolExecutor(max_workers=study.args.label_concurrency) as pool:
@@ -240,7 +248,7 @@ def report(args: argparse.Namespace) -> None:
     labels = {}
     for cell in args.cells:
         study = study_for(cell, args)
-        labels[cell] = study.labels()
+        labels[cell] = guided_labels(study, args)
     lines = [
         "# Replay labels of outcome-probe negatives (quick check)",
         "",
@@ -305,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("select", "cost", "label", "report"))
     parser.add_argument("--states", type=Path, default=Path("truncated/hidden_states"))
-    parser.add_argument("--out", type=Path, default=Path("truncated/hidden_states/sample"))
+    parser.add_argument("--out", type=Path, default=Path("truncated/hidden_states/guided/sample"))
     parser.add_argument(
         "--manifest", type=Path, default=Path("rq3/dataset_v2/manifest_full20.json")
     )

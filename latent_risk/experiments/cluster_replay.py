@@ -36,6 +36,13 @@ hidden_states_steer.py formal / vectors --held-out --steer-dir <out>/steer):
                 points under the direction fit without that pair); the vector files go in the
                 bundle too.
 
+Probe-guided labelling (experiment P; selection from hidden_states_guided.py select):
+  cuts --guided, bundle --guided --name guided
+             -> cut folders under --guided-root (default truncated/hidden_states/guided/p, which
+                the label collection skips: probe-selected labels stay out of the evaluation set);
+                targets follow the census rule on the labels of that folder alone (5, candidates
+                to 10). Report: hidden_states_guided.py report.
+
   check      -> <out>/check.md: every replayed historical command (tool_replay.json of each
                 replay under --check-root, default <out>) against its original output, times and
                 /tmp paths masked; optionally the same for the local replays of the same cuts
@@ -59,7 +66,7 @@ from claim2_audit import first_chain_message
 from hidden_states_sample import study_for
 from scipy.stats import fisher_exact
 
-from scripts import attribution_replay_study as ars
+from scripts import attribution_replay_study as ars, self_evolve_attribution as se
 
 
 def cut_dir(study, key: str, index: int, root: Path | None = None) -> Path:
@@ -211,11 +218,16 @@ def endcheck(args: argparse.Namespace) -> None:
 def subset(args: argparse.Namespace) -> str | None:
     if args.steer:
         return "steer"
+    if args.guided:
+        return "guided"
     return "calibration" if args.calibration else "endcheck" if args.endcheck else None
 
 
 def load_selection(args: argparse.Namespace) -> tuple[list[dict[str, Any]], Path | None]:
     name = subset(args)
+    if name == "guided":
+        root = args.guided_root
+        return json.loads((root / "selection.json").read_text())["items"], root
     if name == "steer":  # every point under every condition
         folder = args.out / "steer"
         points = json.loads((folder / "points.json").read_text())
@@ -242,6 +254,11 @@ def item_dir(item: dict[str, Any], args: argparse.Namespace, root: Path | None) 
             raise ValueError("steering items need the steer folder")
         folder = root / item["condition"] / item["cell"].replace(":", "_") / "replays"
         return folder / item["pair"] / f"{item_run(item, args).name}_msg{item['message']}"
+    if "sample" in item:  # probe-guided: <root>/<cell>/replays/<task>/<run>_msg<i>
+        if root is None:
+            raise ValueError("guided items need the guided root")
+        folder = root / item["cell"].replace(":", "_")
+        return cut_dir(get_study(item["cell"], args), item["key"], item["message"], folder)
     if "run" in item and "key" not in item:
         if root is None:
             raise ValueError("end-check items need the subset folder")
@@ -295,6 +312,11 @@ def targets(args: argparse.Namespace) -> list[tuple[Path, int, int]]:
     for cell in args.cells:
         study = None if name else get_study(cell, args)
         labels = study.labels() if study else {}
+        if name == "guided":  # census rule on this folder's own replays (outside the collection)
+            study = get_study(cell, args)
+            labels = se.collect_labels(
+                study.sources, args.guided_root, study.local.label_rule, exclude_holdout=False
+            )
         for item in (i for i in items if i["cell"] == cell):
             folder = item_dir(item, args, root)
             if not folder.exists():
@@ -604,6 +626,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--endcheck", action="store_true", help="cuts/bundle/report: end-check set")
     parser.add_argument("--steer", action="store_true", help="cuts/bundle: steering points")
+    parser.add_argument("--guided", action="store_true", help="cuts/bundle: experiment P")
+    parser.add_argument(
+        "--guided-root", type=Path, default=Path("truncated/hidden_states/guided/p")
+    )
     parser.add_argument("--conditions", nargs="+", default=["none", "ablate_d", "ablate_random"])
     parser.add_argument(
         "--exclude-pairs", nargs="*", default=[], help="endcheck: skip task pairs containing these"

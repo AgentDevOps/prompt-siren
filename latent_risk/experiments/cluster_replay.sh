@@ -22,6 +22,13 @@
 #   latent_risk/experiments/cluster_replay.sh steer-report       # $OUT/steer/report.md (after pull)
 #   latent_risk/experiments/cluster_replay.sh steer-mentions     # $OUT/steer/mentions.md
 #
+# Probe-guided labelling (experiment P; cuts under truncated/hidden_states/guided/p, outside the label collection):
+#   latent_risk/experiments/cluster_replay.sh guided-select      # 50 high + 50 random (hidden_states_guided.py)
+#   latent_risk/experiments/cluster_replay.sh cuts --guided
+#   latent_risk/experiments/cluster_replay.sh bundle --guided --name guided   # 5 each; after a pull, guided2: candidates to 10
+#   latent_risk/experiments/cluster_replay.sh guided-report      # truncated/hidden_states/guided/p/report.md
+#   pull: also `pull-guided` (the cut folders are outside $OUT)
+#
 # After a round is pulled back, `bundle --name round2` lists the screening candidates (to 10).
 # Environment (defaults in brackets): OUT [truncated/cluster_replay]  MANIFEST
 #   [rq3/dataset_v2/manifest_full20.json]  FIR [xlzpoly@fir.alliancecan.ca]
@@ -46,6 +53,14 @@ case "$command" in
     ;;
   steer-report|steer-mentions)
     .venv/bin/python latent_risk/experiments/hidden_states_steer.py "${command#steer-}" --steer-dir "$OUT/steer"
+    ;;
+  guided-select|guided-report)  # see hidden_states_guided.py
+    .venv/bin/python latent_risk/experiments/hidden_states_guided.py "${command#guided-}"
+    ;;
+  pull-guided)  # copy experiment P's replays back (cut folders under truncated/hidden_states/guided/p)
+    $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
+    rsync -avh -e "$SSH_CM" --exclude config.yaml \
+      "$FIR:$FIR_BASE/work/truncated/hidden_states/guided/p/" truncated/hidden_states/guided/p/
     ;;
   push)  # copy bundle NAME to Fir and unpack it in $FIR_BASE/work (MFA once per 12 h)
     name="${1:?bundle name}"
