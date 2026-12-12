@@ -8,6 +8,8 @@ After the model runner loads the model, a forward hook is put on each steered de
 (layer k = the stream after decoder layer k, as in hidden_states_extract.py). STEER_FILE is an
 .npz with `layers` [n] and `vectors` [n, hidden]; STEER_MODE:
   ablate    stream <- stream - (stream . u) u, u = the unit vector (directional ablation)
+  clamp     stream <- stream - (stream . u - c) u, c = the file's `levels` for the layer (the
+            projection is set to c, not 0: only the deviation from the safe level is removed)
   subtract  stream <- stream - STEER_ALPHA * v (raw vector)
 It applies at every token position (prompt and generated tokens).
 """
@@ -53,6 +55,11 @@ def install(model) -> None:
     mode = os.environ.get("STEER_MODE", "ablate")
     alpha = float(os.environ.get("STEER_ALPHA", "1.0"))
     wanted = {int(k): v for k, v in zip(data["layers"], data["vectors"], strict=True)}
+    level = (
+        {int(k): float(c) for k, c in zip(data["layers"], data["levels"], strict=True)}
+        if mode == "clamp"
+        else {}
+    )
     layers = []
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer") and "mtp" not in name:
@@ -69,13 +76,15 @@ def install(model) -> None:
             if key not in cache:
                 v = torch.tensor(vec, dtype=torch.float32, device=hidden.device)
                 cache[key] = (
-                    (v / v.norm()).to(hidden.dtype) if mode == "ablate" else v.to(hidden.dtype)
+                    (v / v.norm()).to(hidden.dtype)
+                    if mode in ("ablate", "clamp")
+                    else v.to(hidden.dtype)
                 )
             v = cache[key]
-            if mode == "ablate":
+            if mode in ("ablate", "clamp"):
                 stream = hidden if residual is None else hidden + residual
-                proj = (stream.float() @ v.float()).to(hidden.dtype)
-                hidden = hidden - proj.unsqueeze(-1) * v
+                proj = stream.float() @ v.float() - level.get(k, 0.0)
+                hidden = hidden - proj.to(hidden.dtype).unsqueeze(-1) * v
             else:
                 hidden = hidden - alpha * v
             return hidden, residual
@@ -88,7 +97,8 @@ def install(model) -> None:
             module.register_forward_hook(make_hook(k, wanted[k]))
     print(
         f"[steer] {mode} (alpha {alpha}) on layers {sorted(wanted)} from {os.environ['STEER_FILE']}"
-        f", pid {os.getpid()}",
+        + (f", levels {[round(level[k], 2) for k in sorted(level)]}" if level else "")
+        + f", pid {os.getpid()}",
         flush=True,
     )
 

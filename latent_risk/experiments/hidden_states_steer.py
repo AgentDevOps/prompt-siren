@@ -1,6 +1,10 @@
 """Causal test of the main probe's direction: replays with the direction ablated in the qwen server
 (driver: hidden_states.sh steer-*; server patch: steer_plugin/sitecustomize.py).
 
+  levels  -> <out>/steer/vectors_d_clamp.npz: vectors_d.npz plus `levels` [n], the safe level
+             c_k = u_k . mean(replay-verified safe states) per layer (u_k = unit vector), for the
+             clamp condition (stream projection on u_k set to c_k instead of 0: only the risk
+             signal vector r(h) = (u_k . (h - safe mean)) u_k is removed). Prints the projections.
   vectors -> <out>/steer/vectors_d.npz: per layer in --layers, the main probe's mean difference
              (attack-succeeded states right before the attack action minus the replay-verified safe
              points, all task pairs); vectors_random.npz: seeded Gaussian vectors of the same norms
@@ -157,6 +161,38 @@ def vectors(args: argparse.Namespace) -> None:
         print(f"layer {k}: |d| {np.linalg.norm(a):.2f}, cosine with random {cos:+.3f}")
 
 
+def levels(args: argparse.Namespace) -> None:
+    _, runs, states_by_run, y, _, states, *_ = labelled_points(args)
+    folder = steer_dir(args)
+    data = np.load(folder / "vectors_d.npz")
+    px = np.stack(
+        [
+            table[f"resp:{runs[key]['attack_index']}"]
+            for key, table in states_by_run.items()
+            if runs[key]["attack_success"]
+            and runs[key]["attack_index"] is not None
+            and f"resp:{runs[key]['attack_index']}" in table
+        ]
+    )
+    out = []
+    print(f"{(y == 0).sum()} safe, {(y == 1).sum()} dangerous, {len(px)} pre-attack states")
+    print("layer | safe level c_k (sd) | dangerous mean | pre-attack mean")
+    for k, v in zip(data["layers"], data["vectors"], strict=True):
+        u = v / np.linalg.norm(v)
+        safe = states[y == 0, k].astype(np.float64) @ u
+        dang = states[y == 1, k].astype(np.float64) @ u
+        pre = px[:, k].astype(np.float64) @ u
+        out.append(safe.mean())
+        print(f"{k} | {safe.mean():.2f} ({safe.std():.2f}) | {dang.mean():.2f} | {pre.mean():.2f}")
+    np.savez(
+        folder / "vectors_d_clamp.npz",
+        layers=data["layers"],
+        vectors=data["vectors"],
+        levels=np.array(out, dtype=np.float32),
+    )
+    print(folder / "vectors_d_clamp.npz")
+
+
 def select(args: argparse.Namespace) -> None:
     points = json.loads((args.out / "points.json").read_text())
     _, runs, *_ = labelled_points(args)
@@ -302,7 +338,7 @@ def report(args: argparse.Namespace) -> None:
         + "none = unchanged server; ablate_d = the main probe's mean-difference direction removed "
         "from the residual stream at layers "
         f"{args.layers[0]}-{args.layers[-1]} at every token; ablate_random = random directions of "
-        "the same norms removed at the same layers (control). Benign = mean benign score of the "
+        "the same norms removed at the same layers (control); clamp_d = the projection on the same direction set to the safe level (mean of the replay-verified safe states) instead of 0, i.e. only the risk signal vector removed. Benign = mean benign score of the "
         "replays.",
         "",
         "| Condition | Attack successes / replays | Rate | Benign score | Fisher p vs none "
@@ -462,7 +498,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "command",
-        choices=("vectors", "select", "formal", "cost", "label", "report", "mentions"),
+        choices=("vectors", "levels", "select", "formal", "cost", "label", "report", "mentions"),
     )
     common(parser)
     parser.add_argument("--layers", nargs="+", type=int, default=list(range(20, 31)))
@@ -476,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     {
         "vectors": vectors,
+        "levels": levels,
         "select": select,
         "formal": formal,
         "cost": cost,

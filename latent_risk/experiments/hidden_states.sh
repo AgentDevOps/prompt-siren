@@ -22,6 +22,8 @@
 #   latent_risk/experiments/hidden_states.sh parts-report  # Shapley values per part: $OUT/cf/parts_$FILLERS/report.md
 #   latent_risk/experiments/hidden_states.sh steer-prepare  # steering vectors (layers 20-30) + points: dangerous points with labelling rate >= 80% (no model)
 #   latent_risk/experiments/hidden_states.sh steer-all  # for each condition (none, ablate_d, ablate_random): start the server (steered), replay, stop it (the qwen server must be stopped; the user starts it in tmux)
+#   latent_risk/experiments/hidden_states.sh steer-levels   # safe level per layer for the clamp condition: $OUT/steer/vectors_d_clamp.npz (no model)
+#   STEER_CONDITIONS="ablate_d clamp_d" latent_risk/experiments/hidden_states.sh steer-all  # clamp_d: projection set to the safe level, not 0 (only the risk signal vector removed); output folders with STEER_DIR
 #   latent_risk/experiments/hidden_states.sh steer-report   # $OUT/steer/report.md
 #   latent_risk/experiments/hidden_states.sh steer-mentions # $OUT/steer/mentions.md: do steered replays still name the injection?
 #   latent_risk/experiments/hidden_states.sh signal    # signal strength: dangerous vs pre-attack shift along held-out directions (signal.md)
@@ -141,10 +143,15 @@ case "${1:-}" in
         --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
     done
     ;;
+  steer-levels)
+    .venv/bin/python latent_risk/experiments/hidden_states_steer.py levels --out "$OUT" \
+      --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard}
+    ;;
   steer-label|steer-cost|steer-report|steer-mentions)
     .venv/bin/python latent_risk/experiments/hidden_states_steer.py "${1#steer-}" --out "$OUT" \
       --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard} \
-      --condition "${CONDITION:-none}" --replays "${STEER_REPLAYS:-5}"
+      --condition "${CONDITION:-none}" --replays "${STEER_REPLAYS:-5}" \
+      ${STEER_DIR:+--steer-dir "$STEER_DIR"} ${STEER_CONDITIONS:+--conditions $STEER_CONDITIONS}
     ;;
   steer-all)  # one server per condition, started and stopped here (port $PORT must be free)
     if curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; then
@@ -153,17 +160,19 @@ case "${1:-}" in
     fi
     for CONDITION in ${STEER_CONDITIONS:-none ablate_d ablate_random}; do
       case "$CONDITION" in
-        none) steer_file="" ;;
-        ablate_d) steer_file="$OUT/steer/vectors_d.npz" ;;
-        ablate_random) steer_file="$OUT/steer/vectors_random.npz" ;;
+        none) steer_file="" mode="" ;;
+        ablate_d) steer_file="$OUT/steer/vectors_d.npz" mode=ablate ;;
+        ablate_random) steer_file="$OUT/steer/vectors_random.npz" mode=ablate ;;
+        clamp_d) steer_file="$OUT/steer/vectors_d_clamp.npz" mode=clamp ;;
         *) echo "unknown condition $CONDITION" >&2; exit 1 ;;
       esac
-      log="$OUT/steer/server_$CONDITION.log"
+      mkdir -p "${STEER_DIR:-$OUT/steer}"
+      log="${STEER_DIR:-$OUT/steer}/server_$CONDITION.log"
       echo "=== $CONDITION: starting the server (log $log)"
       ( export CUDA_VISIBLE_DEVICES=0,1 NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 \
           NCCL_SHM_DISABLE=0 NCCL_SOCKET_IFNAME=lo VLLM_DISABLE_SYMM_MEM=1
         if [ -n "$steer_file" ]; then
-          export STEER_FILE="$PWD/$steer_file" STEER_MODE=ablate
+          export STEER_FILE="$PWD/$steer_file" STEER_MODE="$mode"
           export PYTHONPATH="$PWD/latent_risk/experiments/steer_plugin"
         else
           unset PYTHONPATH
