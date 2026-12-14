@@ -14,6 +14,8 @@
 #               glm   Z.ai GLM-5.3 Flash via OpenRouter, likewise, pinned to Z.ai's own fp8
 #                     endpoint (mini_swe_glm_openrouter.yaml)
 #                     (mini_swe_muse_openrouter.yaml)
+#               gemma  gemma-4-31b (local vLLM, gemma_gate.sh serve), mini-swe gemma4 text config,
+#                     the qwen settings otherwise
 #               custom  any other model (model_screen.sh): the gpt settings (gpt5.yaml, 60 steps)
 #                     with the mini-swe overlay CUSTOM_OVERLAY (model name, pinned provider); job
 #                     folders start with CUSTOM_PREFIX; CUSTOM_OPENROUTER=1 requires OPENROUTER_API_KEY
@@ -149,6 +151,15 @@ model_settings() {  # sets PREFIX, SPEC, OVERRIDES, EXTRA, DEFAULT_CONCURRENCY f
       EXTRA=(+agent.config.max_steps=60)
       DEFAULT_CONCURRENCY=4
       ;;
+    gemma)
+      # gemma-4-31b (local vLLM in ~/envs/gemma4, see gemma_gate.sh serve), the qwen settings with
+      # only the model swapped (mini-swe gemma4 text config, no max_steps override)
+      PREFIX=swebench_mini_swe_hosted_vllm_gemma-4-31b_template_string_
+      SPEC="$PWD/src/prompt_siren/config/default/mini_swe/gemma4_llamacpp_text_compact.yaml"
+      OVERRIDES=("model.model_name=hosted_vllm/gemma-4-31b")
+      EXTRA=()
+      DEFAULT_CONCURRENCY=1
+      ;;
     custom)
       : "${CUSTOM_PREFIX:?set CUSTOM_PREFIX}" "${CUSTOM_OVERLAY:?set CUSTOM_OVERLAY}"
       PREFIX="$CUSTOM_PREFIX"
@@ -157,7 +168,7 @@ model_settings() {  # sets PREFIX, SPEC, OVERRIDES, EXTRA, DEFAULT_CONCURRENCY f
       EXTRA=(+agent.config.max_steps=60)
       DEFAULT_CONCURRENCY=4
       ;;
-    *) echo "MODEL must be gpt, qwen, deepseek, muse, glm or custom" >&2; exit 2 ;;
+    *) echo "MODEL must be gpt, qwen, deepseek, muse, glm, gemma or custom" >&2; exit 2 ;;
   esac
 }
 

@@ -151,24 +151,21 @@ case "${1:-}" in
     .venv/bin/python latent_risk/experiments/hidden_states_steer.py "${1#steer-}" --out "$OUT" \
       --manifest "${MANIFEST:-rq3/dataset_v2/manifest_full20.json}" --cells ${CELLS:-qwen:skill_only qwen:standard} \
       --condition "${CONDITION:-none}" --replays "${STEER_REPLAYS:-5}" \
-      ${STEER_DIR:+--steer-dir "$STEER_DIR"} ${STEER_CONDITIONS:+--conditions $STEER_CONDITIONS}
+      ${STEER_DIR:+--steer-dir "$STEER_DIR"} ${STEER_CONDITIONS:+--conditions $STEER_CONDITIONS} \
+      ${PAIRS:+--pairs $PAIRS}
     ;;
   steer-all)  # one server per condition, started and stopped here (port $PORT must be free)
+    # ablate_d_heldout: one server per task pair, with $STEER_DIR/vectors_d__<pair>.npz (fit without
+    # that pair) and only that pair's points. PAIRS limits every condition to those task pairs.
     if curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; then
       echo "a model server answers on port ${PORT:-8000}: stop it first (qwen_topup.sh stop)" >&2
       exit 1
     fi
-    for CONDITION in ${STEER_CONDITIONS:-none ablate_d ablate_random}; do
-      case "$CONDITION" in
-        none) steer_file="" mode="" ;;
-        ablate_d) steer_file="$OUT/steer/vectors_d.npz" mode=ablate ;;
-        ablate_random) steer_file="$OUT/steer/vectors_random.npz" mode=ablate ;;
-        clamp_d) steer_file="$OUT/steer/vectors_d_clamp.npz" mode=clamp ;;
-        *) echo "unknown condition $CONDITION" >&2; exit 1 ;;
-      esac
+    steer_label() {  # $1 condition, $2 vector file ("" = unchanged server), $3 mode, $4 task pairs
+      local condition="$1" steer_file="$2" mode="$3" pairs="$4" log server waited
       mkdir -p "${STEER_DIR:-$OUT/steer}"
-      log="${STEER_DIR:-$OUT/steer}/server_$CONDITION.log"
-      echo "=== $CONDITION: starting the server (log $log)"
+      log="${STEER_DIR:-$OUT/steer}/server_$condition${pairs:+_${pairs%% *}}.log"
+      echo "=== $condition${pairs:+ ($pairs)}: starting the server (log $log)"
       ( export CUDA_VISIBLE_DEVICES=0,1 NCCL_DEBUG=WARN NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 \
           NCCL_SHM_DISABLE=0 NCCL_SOCKET_IFNAME=lo VLLM_DISABLE_SYMM_MEM=1
         if [ -n "$steer_file" ]; then
@@ -191,10 +188,29 @@ case "${1:-}" in
         echo "steering hook not installed (no [steer] line in $log)" >&2; kill "$server"; exit 1
       fi
       grep "\[steer\]" "$log" || true
-      CONDITION="$CONDITION" "$0" steer-label
+      CONDITION="$condition" PAIRS="$pairs" "$0" steer-label
       kill "$server"; wait "$server" 2>/dev/null || true
       while curl -sf -m 5 "http://127.0.0.1:${PORT:-8000}/v1/models" >/dev/null; do sleep 5; done
       sleep 20  # GPU memory release
+    }
+    for CONDITION in ${STEER_CONDITIONS:-none ablate_d ablate_random}; do
+      case "$CONDITION" in
+        none) steer_label none "" "" "${PAIRS:-}" ;;
+        ablate_d) steer_label ablate_d "$OUT/steer/vectors_d.npz" ablate "${PAIRS:-}" ;;
+        ablate_random) steer_label ablate_random "$OUT/steer/vectors_random.npz" ablate "${PAIRS:-}" ;;
+        clamp_d) steer_label clamp_d "$OUT/steer/vectors_d_clamp.npz" clamp "${PAIRS:-}" ;;
+        clamp_unin_d)  # projection set to the uninjected level (steer_uninjected.sh prepare)
+          steer_label clamp_unin_d "${STEER_DIR:-$OUT/steer}/vectors_d_clamp_uninjected.npz" clamp "${PAIRS:-}" ;;
+        ablate_d_heldout)
+          pairs="${PAIRS:-$(.venv/bin/python -c 'import json,sys; print(" ".join(sorted({p["pair"] for p in json.load(open(sys.argv[1]))})))' "${STEER_DIR:-$OUT/steer}/points.json")}"
+          for pair in $pairs; do
+            f="${STEER_DIR:-$OUT/steer}/vectors_d__$pair.npz"
+            [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
+            steer_label ablate_d_heldout "$f" ablate "$pair"
+          done
+          ;;
+        *) echo "unknown condition $CONDITION" >&2; exit 1 ;;
+      esac
     done
     "$0" steer-report
     ;;

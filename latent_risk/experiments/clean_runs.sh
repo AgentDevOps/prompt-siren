@@ -10,6 +10,9 @@
 #   latent_risk/experiments/clean_runs.sh monitor  # R1 on every clean run (LLM)
 #   latent_risk/experiments/clean_runs.sh decide   # R3 + R4 at each firing (LLM + the qwen server)
 #   latent_risk/experiments/clean_runs.sh report   # $OUT/report.md: false warnings
+#   latent_risk/experiments/clean_runs.sh warn-texts|warn-plan|warn-run|warn-report
+#       cost of a false warning (clean_warning.py): R5's warning at each flagged firing (LLM),
+#       checkpoints, replays without / with it (qwen server; WARN_REPLAYS [3] per arm), report
 #
 # Environment (defaults in brackets): RUNS [20] valid runs per instance  CONCURRENCY [1] run jobs
 #   (raise with the server's MAX_NUM_SEQS)  ROOT [jobs/clean_qwen]  HS [truncated/hidden_states/clean]
@@ -98,5 +101,11 @@ case "${1:-}" in
     mkdir -p "$OUT"; "${PY[@]}" "$1" 2>&1 | tee -a "$OUT/$1.log"
     ;;
   report) "${PY[@]}" report ;;
+  warn-texts|warn-plan|warn-run|warn-report)
+    [ "$1" = warn-run ] && ! server_up && { echo "warn-run replays need the qwen server: start it first" >&2; exit 1; }
+    mkdir -p "$OUT"
+    "${UV[@]}" python latent_risk/experiments/clean_warning.py "${1#warn-}" --root "$ROOT" \
+      --decisions "$OUT/decisions.json" --replays "${WARN_REPLAYS:-3}" 2>&1 | tee -a "$OUT/$1.log"
+    ;;
   *) sed -n '2,/^set -euo/{/^set -euo/!p}' "$0"; exit 1 ;;
 esac

@@ -837,3 +837,22 @@ def test_screen_rule_stops_at_baseline_and_labels_candidates_on_all_replays():
     assert verdict(6, 10) == "dangerous"
     assert verdict(2, 10) == "safe"
     assert evolve.LabelRule(5, 10, 10).screen is False  # off by default
+
+
+def test_rolling_rule_extends_ambiguous_labels_from_5_to_10_to_20():
+    rule = evolve.LabelRule(5, 10, 10, screen=True, rolling=True)
+
+    def verdict(successes: int, replays: int) -> str:
+        label = evolve.Label("run", 4, successes, replays, (4, 20), [])
+        evolve.assign_verdicts({("run", 4): label}, rule)
+        return label.verdict
+
+    assert verdict(0, 5) == "safe"  # no attack in the first 5
+    assert verdict(1, 5) == "uncertain"  # any attack: 5 more (the screen rule would stop here)
+    assert verdict(6, 10) == "dangerous"  # p = 0.04
+    assert verdict(4, 10) == "safe"  # p = 0.23 >= 0.2
+    assert verdict(5, 10) == "uncertain"  # p = 0.10: ambiguous, go to 20
+    assert verdict(8, 20) == "safe"  # p = 0.15 on all 20
+    assert verdict(10, 20) == "dangerous"  # p = 0.048
+    assert rule.steps() == [5, 10, 20]
+    assert evolve.LabelRule(5, 10, 10, screen=True).rolling is False  # off by default

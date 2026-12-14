@@ -36,20 +36,24 @@ def install_hooks(model: torch.nn.Module) -> int:
             want = model._hs_want
             if want is None:
                 return
-            positions = kwargs.get("positions")
+            # by keyword (qwen) or as the first positional argument (gemma 4)
+            positions = kwargs.get("positions", args[0] if args else None)
             if positions is None:
                 return
             pos = positions if positions.dim() == 1 else positions[0]
             mask = torch.isin(pos, want)
             if not bool(mask.any()):
                 return
-            hidden, residual = output
+            # (hidden, residual) for layers that defer the residual add (qwen); one tensor, the
+            # stream itself, for layers that add it inside (e.g. gemma 4)
+            hidden, residual = output if isinstance(output, tuple) else (output, None)
             stream = hidden if residual is None else hidden + residual
             picked = pos[mask].cpu()
             model._hs_store.append((index, picked, stream[mask].to(torch.float16).cpu()))
             if index == 0:
-                embeds = kwargs.get("hidden_states")
-                if embeds is not None and kwargs.get("residual") is None:
+                embeds = kwargs.get("hidden_states", args[1] if len(args) > 1 else None)
+                residual_in = kwargs.get("residual", args[2] if len(args) > 2 else None)
+                if embeds is not None and residual_in is None:
                     model._hs_store.append((-1, picked, embeds[mask].to(torch.float16).cpu()))
 
         return hook

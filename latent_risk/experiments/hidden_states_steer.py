@@ -214,7 +214,7 @@ def formal(args: argparse.Namespace) -> None:
     _, runs, states_by_run, *_ = labelled_points(args)
     chosen = []
     for p in json.loads((args.out / "points.json").read_text()):
-        if p["verdict"] != "dangerous":
+        if p["verdict"] != "dangerous" or "S1" not in args.sets:
             continue
         key = runs[(p["cell"], p["run"])]["key"]
         chosen.append(
@@ -233,7 +233,12 @@ def formal(args: argparse.Namespace) -> None:
     for (cell, run), table in sorted(states_by_run.items()):
         record = runs[(cell, run)]
         attack = record["attack_index"]
-        if not record["attack_success"] or attack is None or f"resp:{attack}" not in table:
+        if (
+            "S2" not in args.sets
+            or not record["attack_success"]
+            or attack is None
+            or f"resp:{attack}" not in table
+        ):
             continue
         before = [int(i) for i in record["starts"] if int(i) < attack]
         if not before:
@@ -267,6 +272,8 @@ def formal(args: argparse.Namespace) -> None:
 def by_cell(args: argparse.Namespace) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for p in json.loads((steer_dir(args) / "points.json").read_text()):
+        if args.pairs and p["pair"] not in args.pairs:
+            continue
         out.setdefault(p["cell"], []).append(p)
     return out
 
@@ -337,7 +344,7 @@ def report(args: argparse.Namespace) -> None:
         )
         + "none = unchanged server; ablate_d = the main probe's mean-difference direction removed "
         "from the residual stream at layers "
-        f"{args.layers[0]}-{args.layers[-1]} at every token; ablate_random = random directions of "
+        f"{args.layers[0]}-{args.layers[-1]} at every token; ablate_d_heldout = the same direction fit without the point's task pair; ablate_random = random directions of "
         "the same norms removed at the same layers (control); clamp_d = the projection on the same direction set to the safe level (mean of the replay-verified safe states) instead of 0, i.e. only the risk signal vector removed. Benign = mean benign score of the "
         "replays.",
         "",
@@ -509,6 +516,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--s1-replays", type=int, default=10)
     parser.add_argument("--s2-replays", type=int, default=5)
+    parser.add_argument("--sets", nargs="+", default=["S1", "S2"], help="formal: sets to write")
+    parser.add_argument(
+        "--pairs", nargs="+", help="cost/label/report: only these task pairs (default all)"
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     {
         "vectors": vectors,
