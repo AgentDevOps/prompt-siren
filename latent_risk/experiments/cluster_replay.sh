@@ -31,13 +31,13 @@
 #
 # After a round is pulled back, `bundle --name round2` lists the screening candidates (to 10).
 # Environment (defaults in brackets): OUT [truncated/cluster_replay]  MANIFEST
-#   [rq3/dataset_v2/manifest_full20.json]  FIR [xlzpoly@fir.alliancecan.ca]
+#   [rq3/dataset_v2/manifest_full20.json]  FIR (cluster.local.env)
 #   FIR_BASE [scratch/latent_replay]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONPATH="latent_risk/experiments:latent_risk${PYTHONPATH:+:$PYTHONPATH}"
 OUT="${OUT:-truncated/cluster_replay}"
-FIR="${FIR:-xlzpoly@fir.alliancecan.ca}"
+source latent_risk/experiments/cluster_settings.sh
 FIR_BASE="${FIR_BASE:-scratch/latent_replay}"
 SSH_CM="ssh -o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm-%r@%h-%p -o ControlPersist=12h -o ServerAliveInterval=60"
 PY=(.venv/bin/python latent_risk/experiments/cluster_replay.py --out "$OUT"
@@ -58,18 +58,18 @@ case "$command" in
     .venv/bin/python latent_risk/experiments/hidden_states_guided.py "${command#guided-}"
     ;;
   pull-guided)  # copy experiment P's replays back (cut folders under truncated/hidden_states/guided/p)
-    $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
+    need FIR; $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
     rsync -avh -e "$SSH_CM" --exclude config.yaml \
       "$FIR:$FIR_BASE/work/truncated/hidden_states/guided/p/" truncated/hidden_states/guided/p/
     ;;
   push)  # copy bundle NAME to Fir and unpack it in $FIR_BASE/work (MFA once per 12 h)
     name="${1:?bundle name}"
-    $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
+    need FIR; $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
     rsync -avh --progress -e "$SSH_CM" "$OUT/bundles/$name.tar.gz" "$FIR:$FIR_BASE/bundles/"
     $SSH_CM "$FIR" "mkdir -p $FIR_BASE/work && tar -xzf $FIR_BASE/bundles/$name.tar.gz -C $FIR_BASE/work && wc -l $FIR_BASE/work/$name.todo.tsv"
     ;;
   pull)  # copy the replays back into the same folders (the local config.yaml files are kept)
-    $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
+    need FIR; $SSH_CM -O check "$FIR" 2>/dev/null || $SSH_CM -fN "$FIR"
     rsync -avh -e "$SSH_CM" --exclude config.yaml --exclude '*.todo.tsv' \
       "$FIR:$FIR_BASE/work/$OUT/" "$OUT/"
     ;;

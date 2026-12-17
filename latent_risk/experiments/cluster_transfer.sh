@@ -15,12 +15,13 @@
 # code, weights and images, loads the images, sets up both environments and writes a .env there that
 # holds only MODELS_ROOT. Every step can be rerun (rsync resumes); the connection closes at the end.
 #
-# Environment: PACK_DIR [~/transfer_qwen]  REMOTE [xiaoliang_zhang@132.207.28.36]
+# Environment: PACK_DIR [~/transfer_qwen]  REMOTE (cluster.local.env)
 #   REMOTE_DIR [prompt-siren]  MANIFEST [rq3/dataset_v2/manifest_full20.json]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 PACK_DIR="${PACK_DIR:-$HOME/transfer_qwen}"
-REMOTE="${REMOTE:-xiaoliang_zhang@132.207.28.36}"
+source latent_risk/experiments/cluster_settings.sh
+need REMOTE
 REMOTE_DIR="${REMOTE_DIR:-prompt-siren}"
 MANIFEST="${MANIFEST:-rq3/dataset_v2/manifest_full20.json}"
 KEY_RE='(^|[^A-Za-z])sk-((proj|svcacct|or-v1|ant-api03)-[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{40,})'

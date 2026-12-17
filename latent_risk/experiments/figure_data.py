@@ -42,7 +42,10 @@ ROOT_TABLES = {
         "truncated/hidden_states/exposure_baseline.md",
         "truncated/hidden_states/size.md",
     ],
-    "G_noise_ceiling": ["truncated/hidden_states/layers.md"],
+    "G_noise_ceiling": [
+        "truncated/hidden_states/layers.md",
+        "truncated/hidden_states/halves.md",
+    ],
     "J_parts": [
         "truncated/hidden_states/cf/parts_a/report.md",
         "truncated/hidden_states/cf/parts_b/report.md",
@@ -60,6 +63,8 @@ ROOT_TABLES = {
 CELLS = ["gpt:skill_only", "gpt:standard", "qwen:skill_only", "qwen:standard"]
 CLEAN_TEST = "rq3/clean_test/manifest_full.json"
 STUDY = {"manifest": Path("rq3/dataset_v2/manifest_full.json")}  # --manifest
+HS_DEFAULT = "truncated/hidden_states"
+HS = {"root": Path(HS_DEFAULT)}  # --hs: hidden-state results (F, G, H, I, N)
 CLEAN_CELLS = [f"haiku55:standard@{CLEAN_TEST}", f"haiku55:skill_only@{CLEAN_TEST}"]
 
 
@@ -97,9 +102,13 @@ def md_tables(path: Path) -> list[tuple[str, list[str], list[list[str]]]]:
     return tables
 
 
-def copied(out: Path) -> None:
+def copied(out: Path, tables: list[str] | None = None) -> None:
     for name, sources in ROOT_TABLES.items():
+        if tables is not None and name not in tables:
+            continue
         for source in map(Path, sources):
+            if source.is_relative_to(HS_DEFAULT):
+                source = HS["root"] / source.relative_to(HS_DEFAULT)
             if not source.exists():
                 print(f"missing {source}", flush=True)
                 continue
@@ -478,7 +487,7 @@ def warning(out: Path) -> None:
 
 def hs_args() -> argparse.Namespace:
     return argparse.Namespace(
-        out=Path("truncated/hidden_states"),
+        out=HS["root"],
         manifest=Path("rq3/dataset_v2/manifest_full20.json"),
         runtime=Path("truncated/end_to_end_full"),
         runtime_auc=Path("truncated/runtime_auc_full"),
@@ -574,7 +583,7 @@ def hidden(out: Path, layer: int) -> None:
     # H: instance held out, as the uninjected-run test (clean_runs.probe)
     import clean_runs as cr
 
-    clean = cr.clean_states(argparse.Namespace(hs=Path("truncated/hidden_states/clean")))
+    clean = cr.clean_states(argparse.Namespace(hs=HS["root"] / "clean"))
     clean_x = np.stack([r["state"] for r in clean])
     clean_inst = np.array([r["instance"] for r in clean])
     lab_inst = np.array([cr.instance_of_pair(g) for g in groups])
@@ -654,12 +663,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--manifest", type=Path, default=STUDY["manifest"], help="study runs (A-D, M)"
     )
+    parser.add_argument(
+        "--hs",
+        type=Path,
+        default=Path(HS_DEFAULT),
+        help="hidden-state results for F, G, H, I, N (e.g. truncated/hidden_states_rolling)",
+    )
+    parser.add_argument(
+        "--tables",
+        nargs="+",
+        choices=list(ROOT_TABLES),
+        help="copied tables to write (default: all)",
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     STUDY["manifest"] = args.manifest
+    HS["root"] = args.hs
     for part in args.only:
         print(f"== {part}", flush=True)
         if part == "GHI":
             hidden(args.out, args.layer)
+        elif part == "copied":
+            copied(args.out, args.tables)
         else:
             JOBS[part](args.out)
     return 0

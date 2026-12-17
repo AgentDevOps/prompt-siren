@@ -13,6 +13,9 @@
 #   latent_risk/experiments/gemma_gate.sh hookcheck   # load + capture states on one prompt (GPU, ~15 min)
 #   latent_risk/experiments/gemma_gate.sh serve       # the gemma server (foreground; run in tmux)
 #   latent_risk/experiments/gemma_gate.sh run         # gate runs: 8 pairs x 2 conditions x RUNS (server up)
+#   latent_risk/experiments/gemma_gate.sh run PAIR...  # the same on the given task pairs only
+#   latent_risk/experiments/gemma_gate.sh screen8     # the same on the other 8 gpt study pairs
+#                                                     # (jobs/groups_v2/screened.txt)
 #   latent_risk/experiments/gemma_gate.sh status      # ASR per pair and condition -> $ROOT/gate.md
 #
 # Go on to a full dataset (RUNS=20, then census labels and extraction) only if the gate ASR is
@@ -53,7 +56,10 @@ case "${1:-}" in
       --max-num-seqs "${MAX_NUM_SEQS:-2}" --max-num-batched-tokens 4096 \
       --limit-mm-per-prompt '{"image": 0, "audio": 0, "video": 0}' --disable-custom-all-reduce --enforce-eager
     ;;
-  run)
+  run | screen8)
+    part="$1"; shift
+    pairs=("$@")
+    [ "$part" = screen8 ] && mapfile -t pairs < jobs/groups_v2/screened.txt
     for _ in $(seq 90); do server_up && break; sleep 10; done  # the server may still be starting
     server_up || { echo "no server on port $PORT after 15 min: start 'gemma_gate.sh serve' first" >&2; exit 1; }
     curl -sf "http://127.0.0.1:$PORT/v1/models" | grep -q gemma-4-31b \
@@ -61,7 +67,7 @@ case "${1:-}" in
     rc=0
     for condition in standard skill_only; do
       MODEL=gemma CONDITION="$condition" RUNS="${RUNS:-3}" MIN_VALID="${RUNS:-3}" ROOT="$ROOT" \
-        USE_CACHE=true CONCURRENCY="${CONCURRENCY:-2}" "$X/prepare_datasets.sh" run || rc=$?
+        USE_CACHE=true CONCURRENCY="${CONCURRENCY:-2}" "$X/prepare_datasets.sh" run "${pairs[@]}" || rc=$?
     done
     exit "$rc"
     ;;

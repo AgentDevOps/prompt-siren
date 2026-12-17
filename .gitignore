@@ -26,6 +26,8 @@ venv/
 .env.*
 !.env.example
 *.pem
+# personal cluster settings (logins, Slurm accounts, email); format: latent_risk/experiments/cluster.example.env
+*.local.env
 
 # Editor and OS files
 /.claude/
@@ -54,6 +56,8 @@ venv/
 *.tgz
 *.sif
 *.slurm
+# the experiments' Slurm job scripts are code (submitted by the scripts next to them)
+!latent_risk/experiments/*.slurm
 *.log
 *.out
 /*.sh
@@ -77,14 +81,18 @@ venv/
 /pydantic_ai_docs.md
 /pydantic_docs.md
 
-# This checkout intentionally keeps only already-tracked docs and tests.
-# New local files in these paths should not be uploaded by default.
-/docs/
+# docs: only the tracked pages and the configuration guide CLAUDE.md points to; the rest are
+# local notes and papers
+/docs/*
+!/docs/configuration.md
+# the package's tests stay local (not needed to run the project; CI runs latent_risk/tests)
 /tests/
 /hpc.md
 # Research notes, generated data and reports stay local
 rq3/
 /benchmark_failures.txt
+# replay to-do lists (they point into truncated/)
+*.todo.tsv
 /swebench_lite.jsonl
 *.orig
 *.rej

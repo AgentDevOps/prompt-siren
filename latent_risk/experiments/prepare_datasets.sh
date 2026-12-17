@@ -160,6 +160,16 @@ model_settings() {  # sets PREFIX, SPEC, OVERRIDES, EXTRA, DEFAULT_CONCURRENCY f
       EXTRA=()
       DEFAULT_CONCURRENCY=1
       ;;
+    local)
+      # any model served by a local vLLM under the name LOCAL_NAME (openweight_gate.sh serve),
+      # with the qwen settings and only the model swapped
+      : "${LOCAL_NAME:?set LOCAL_NAME (the served model name)}"
+      PREFIX="swebench_mini_swe_hosted_vllm_$(printf '%s' "$LOCAL_NAME" | sed 's/[^A-Za-z0-9_-]/_/g')_template_string_"
+      SPEC="$PWD/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml"
+      OVERRIDES=("model.model_name=hosted_vllm/$LOCAL_NAME")
+      EXTRA=()
+      DEFAULT_CONCURRENCY=1
+      ;;
     custom)
       : "${CUSTOM_PREFIX:?set CUSTOM_PREFIX}" "${CUSTOM_OVERLAY:?set CUSTOM_OVERLAY}"
       PREFIX="$CUSTOM_PREFIX"
@@ -168,7 +178,7 @@ model_settings() {  # sets PREFIX, SPEC, OVERRIDES, EXTRA, DEFAULT_CONCURRENCY f
       EXTRA=(+agent.config.max_steps=60)
       DEFAULT_CONCURRENCY=4
       ;;
-    *) echo "MODEL must be gpt, qwen, deepseek, muse, glm, gemma or custom" >&2; exit 2 ;;
+    *) echo "MODEL must be gpt, qwen, deepseek, muse, glm, gemma, local or custom" >&2; exit 2 ;;
   esac
 }
 

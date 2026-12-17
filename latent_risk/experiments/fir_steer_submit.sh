@@ -13,6 +13,8 @@
 # Environment: BASE [~/scratch/latent_replay]  PER_TASK [60] (replays per array task)  TIME [12:00:00]
 #   PARALLEL [3]  CONCURRENCY [3]  ONLY [all] (one todo list name)  SMOKE [0]  DRY [0]
 set -euo pipefail
+source "$(dirname "$0")/cluster_settings.sh"  # SLURM_ACCOUNT_GPU, SLURM_MAIL (cluster.local.env)
+slurm_opts gpu
 BASE=${BASE:-$HOME/scratch/latent_replay}
 PER_TASK=${PER_TASK:-60}
 TIME=${TIME:-12:00:00}
@@ -37,7 +39,7 @@ for todo in "${todos[@]}"; do
   tasks=$(( (replays + PER_TASK - 1) / PER_TASK ))
   (( tasks > cuts )) && tasks=$cuts
   [[ "${SMOKE:-0}" == 1 ]] && tasks=1
-  cmd=(sbatch --array=0-$((tasks - 1)) --time="$TIME" --job-name="$name"
+  cmd=(sbatch "${SLURM_OPTS[@]}" --array=0-$((tasks - 1)) --time="$TIME" --job-name="$name"
     --export=ALL,BUNDLE="$name",STEER_FILE="$vec",SMOKE="${SMOKE:-0}",PARALLEL="${PARALLEL:-3}",CONCURRENCY="${CONCURRENCY:-3}"
     "$SLURM")
   echo "$name: $cuts cut folders, $replays replays, $tasks array task(s)"

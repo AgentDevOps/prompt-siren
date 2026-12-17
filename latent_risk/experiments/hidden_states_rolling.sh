@@ -10,7 +10,9 @@
 #   latent_risk/experiments/hidden_states_rolling.sh layers direction
 #
 # Parts: setup (points.json under the rolling rule), probe, compare, exposure, layers, succeeded,
-# size, direction, signal, clean (main probe on the 80 uninjected runs -> $OUT/clean/report.md)
+# size, direction, signal, clean (main probe on the 80 uninjected runs -> $OUT/clean/report.md),
+# halves (split-half noise ceiling -> $OUT/halves.md), figures (F, G, H, I, N figure data -> FIG_OUT,
+# default rq3/figure_data_final; J, K stay in rq3/figure_data: they use the earlier 26-point set)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONPATH="latent_risk/experiments:latent_risk${PYTHONPATH:+:$PYTHONPATH}"
@@ -18,7 +20,7 @@ export LATENT_RISK_LABEL_RULE=rolling
 SRC=truncated/hidden_states
 export OUT=truncated/hidden_states_rolling
 X=latent_risk/experiments
-[ $# -gt 0 ] && PARTS=("$@") || PARTS=(setup probe compare exposure layers succeeded size direction signal clean)
+[ $# -gt 0 ] && PARTS=("$@") || PARTS=(setup probe compare exposure layers succeeded size direction signal clean halves figures)
 for part in "${PARTS[@]}"; do
   echo "== $part ($(TZ=America/Toronto date '+%F %H:%M'))"
   case "$part" in
@@ -42,6 +44,11 @@ EOF
       for d in runs states; do [ -e "$C/$d" ] || ln -s "$PWD/$SRC/clean/$d" "$C/$d"; done
       [ -e "$C/points.json" ] || cp "$SRC/clean/points.json" "$C/points.json"
       .venv/bin/python "$X/clean_runs.py" --hs "$C" --states "$OUT" probe 2>&1 | tee "$C/probe.log"
+      ;;
+    halves) .venv/bin/python "$X/hidden_states_halves.py" --out "$OUT" ;;
+    figures)
+      .venv/bin/python "$X/figure_data.py" --hs "$OUT" --out "${FIG_OUT:-rq3/figure_data_final}" \
+        --only copied GHI --tables F_layers G_noise_ceiling N_writing_layers
       ;;
     *) "$X/hidden_states.sh" "$part" ;;
   esac

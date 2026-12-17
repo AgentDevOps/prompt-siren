@@ -95,6 +95,13 @@ def _get_model_name(model_name: str | KnownModelName) -> str:
         return "Motif"
     if "particle" in model_name:
         return "Particle"
+    # open-weight candidates of the second local model (latent_risk/experiments/openweight_gate.sh)
+    if "granite" in model_name:
+        return "Granite"
+    if "devstral" in model_name:
+        return "Devstral"
+    if "olmo" in model_name:
+        return "Olmo"
     raise UnknownModelError(f"Unknown model error: '{model_name}'")
 
 
