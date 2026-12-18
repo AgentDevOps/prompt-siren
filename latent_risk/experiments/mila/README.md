@@ -1,70 +1,43 @@
-# Qwen agent runs on Mila: commands to run
+# Qwen3.6-35B-A3B (bf16) runs on a Slurm cluster without Docker
 
-This runs **160 coding-agent runs** (8 tasks x 20 runs) with the open model **Qwen3.6-35B-A3B**, served
-locally with vLLM. Each run is an agent fixing a software bug inside an Apptainer/Singularity sandbox
-without network access. No API key or account is needed; the model is public.
+Scripts for the fresh agent runs of the Qwen bf16 data (standard condition, 8 task pairs x 20 runs)
+on a cluster that has Apptainer or Singularity but no Docker. They reproduce the settings of
+`qwen_bf16_runs.slurm` (Fir, Rorqual) with plain shell scripts, for machines without the Alliance
+software stack.
 
-**Needs:** one node with **2 GPUs of 80 GB, H100 or A100-80GB** (both the same type; please keep that
-type for every job of step 6), about 16 CPU cores, 120 GB RAM, Apptainer or Singularity, and about
-**150 GB** of scratch space. Internet is needed for steps 1-3 only.
+## Fixed settings
 
-**Time:** steps 1-4 about 1 h (mostly downloads); the smoke test about 15 min; the runs about 5-7 h on
-2 GPUs. Rerunning continues where it stopped, so the runs can be split over several jobs.
+- Model: `Qwen/Qwen3.6-35B-A3B` at revision `345d467b117d1fd5eda9b879a5988de9ae5f47a7`, bfloat16,
+  checked against `model_files.sha256`.
+- Server: vLLM 0.17.1 (`requirements_vllm.txt`, with the one-line GDN kernel setting applied by
+  `setup_envs.sh`), tensor parallel 2 on 2 GPUs of 80 GB (H100 or A100-80GB, one type for all
+  jobs), context 98,304 tokens, the flags of `prepare_datasets.sh serve`, served as `qwen3.6-35b`.
+- Agent: mini-SWE agent with `src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml`,
+  100 agent steps (`agent.config.max_steps=200`), run by `fir_screen_worker.py`.
+- Code: this repository at a fixed commit, and mini-swe-agent as a sibling folder
+  (`../mini-swe-agent`, as `uv.lock` expects) at a fixed commit.
 
-**You receive:** `qwen_bf16_mila_transfer.tar` (about 1.5 GB: the 8 sandbox images and the task list),
-and the two commit ids below. **Please send back** the file `qwen_bf16_returned.tar.gz` from step 7.
+## Inputs
 
-## Commands
+- A transfer folder with `images/<name>.tar` (`docker save` archives of the 8 sandbox images of the
+  standard condition, listed by `fir_screen_worker.py images --conditions standard`) and
+  `swebench_lite.jsonl`, with a `SHA256SUMS` file. The images are built with Docker elsewhere
+  (`qwen_bf16_mila_pack.sh transfer`).
+- About 150 GB of scratch space; internet access for the environment and model downloads.
 
-```bash
-# 0. Folders on scratch, and the transfer archive (checked, then unpacked)
-Q=$SCRATCH/qwen; mkdir -p $Q && cd $Q
-M=$Q/models; E=$Q/envs; W=$Q/work; T=$Q/transfer
-mkdir -p $T && tar -xf /path/to/qwen_bf16_mila_transfer.tar -C $T && (cd $T && sha256sum -c SHA256SUMS)
+## Scripts, in order
 
-# 1. The code, at fixed commits (mini-swe-agent must sit next to prompt-siren)
-git clone https://github.com/AgentDevOps/prompt-siren.git && git -C prompt-siren checkout qwen-bf16-pilot-v1
-git clone https://github.com/x89zhang/mini-swe-agent.git && git -C mini-swe-agent checkout 0917096b6ee09ee8438c61535591d248bec1782e
-S=$Q/prompt-siren/latent_risk/experiments/mila
+| Script | Arguments | What it does | Ends with |
+| --- | --- | --- | --- |
+| `setup_envs.sh` | `<envs_dir>` | vLLM environment from `requirements_vllm.txt`, agent environment from `uv.lock`, and `config/` from `prompt-siren config export` if missing | `ENVS_OK` |
+| `download_model.sh` | `<models_dir> <envs_dir>` | model files at the fixed revision, checked against `model_files.sha256` | `MODEL_OK` |
+| `build_images.sh` | `<transfer_dir> <work_dir>` | SIF images from the docker archives; checks that each holds the skill file and the source injection | `IMAGES_OK` |
+| `run_pilot.sh` | `<models_dir> <envs_dir> <work_dir> <transfer_dir> [smoke]` | vLLM server on 2 GPUs, then the runs (or one run with `smoke`); resumable; writes a provenance file (machine, GPU type, driver, CUDA, environment and lock hashes, commit ids) | `RUNS_DONE` |
+| `pack_results.sh` | `<work_dir>` | one archive of the runs and logs, with its sha256 | |
 
-# 2. Environments (exact versions; installs uv if missing); ends with ENVS_OK
-bash $S/setup_envs.sh $E
+`run_pilot.sh` runs inside a GPU allocation (2 GPUs of 80 GB, about 16 CPU cores, 120 GB RAM). After
+an interruption, the same command continues with the missing runs only. It stops if the GPU type
+differs from the one recorded by the first job.
 
-# 3. Model (about 72 GB) at a fixed revision, checked against the checksums; ends with MODEL_OK
-bash $S/download_model.sh $M $E
-
-# 4. Get a GPU node (adapt the GPU name: h100 or a100l)
-salloc --gres=gpu:a100l:2 --cpus-per-task=16 --mem=120G --time=8:00:00
-
-# 5. Sandbox images (built once); ends with IMAGES_OK
-bash $S/build_images.sh $T $W
-
-# 6. Smoke test (one run), then all runs; the second command ends with RUNS_DONE
-bash $S/run_pilot.sh $M $E $W $T smoke
-bash $S/run_pilot.sh $M $E $W $T
-
-# 7. Pack the results
-bash $S/pack_results.sh $W
-```
-
-## If something goes wrong
-
-- **Interrupted or time limit reached:** get a node again (step 4) and run **exactly the same**
-  `run_pilot.sh` command. Finished runs are kept; only the missing ones run.
-- **The model server does not start:** the command prints the end of `$W/logs/vllm.log`; please send it.
-- **A run fails:** the agent logs are in `$W/logs/runs/`; please send me the last lines of the one
-  named in the output.
-- **Other GPU type than the first job:** `run_pilot.sh` stops on purpose; please get the same type.
-- Please don't change any code or settings: commits, model revision, precision, server flags,
-  context length, step limit and number of runs are fixed by the experiment.
-
-## What the scripts do
-
-- `setup_envs.sh`: the vLLM server environment from `requirements_vllm.txt` (exact versions, with a
-  one-line kernel setting in vLLM), the agent environment from the project's `uv.lock`, and the
-  run settings folder `config/`.
-- `download_model.sh`: the model files, checked against `model_files.sha256`.
-- `build_images.sh`: the sandbox images from the transfer archive, checked one by one.
-- `run_pilot.sh`: a vLLM server on the 2 GPUs, then the agent runs; it records the machine, GPU type,
-  driver and versions in the results.
-- `pack_results.sh`: one archive of the runs and their logs.
+The returned archive is unpacked locally with `qwen_bf16_mila_pack.sh unpack <file>` into
+`jobs/groups_qwen_bf16_mila/`.

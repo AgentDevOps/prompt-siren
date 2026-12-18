@@ -1,7 +1,7 @@
 #!/bin/bash
 # The 8 sandbox images (Apptainer/Singularity SIF files) from the docker archives in images/, then a
 # check that each holds what the experiment needs. Usage: bash build_images.sh <transfer_dir> <work_dir>
-#   transfer_dir: the unpacked archive qwen_bf16_mila_transfer.tar (images/ and swebench_lite.jsonl)
+#   transfer_dir: a folder with images/<name>.tar (docker save archives of the 8 images) and swebench_lite.jsonl
 set -euo pipefail
 HERE=$(dirname "$(readlink -f "$0")"); REPO=$(readlink -f $HERE/../../..)
 T=$(readlink -f ${1:?transfer dir}); W=$(readlink -f -m ${2:?work dir}); mkdir -p $W/base/sif-images

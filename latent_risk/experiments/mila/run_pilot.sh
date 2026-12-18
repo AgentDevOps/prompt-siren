@@ -7,7 +7,7 @@
 set -euo pipefail
 HERE=$(dirname "$(readlink -f "$0")"); REPO=$(readlink -f $HERE/../../..); M=$(readlink -f ${1:?models dir})/Qwen3.6-35B-A3B
 E=$(readlink -f ${2:?envs dir}); W=$(readlink -f -m ${3:?work dir}); T=$(readlink -f ${4:?transfer dir}); SMOKE=${5:-}
-# fixed by the experiment; please don't change
+# fixed by the experiment (the frozen Qwen bf16 settings); do not change
 RUNS=20 MAX_STEPS=100 MAX_LEN=98304 PARALLEL=2 CONCURRENCY=2 NAME=qwen3.6-35b
 ROOT=$W/runs/qwen3.6-35b
 mkdir -p $ROOT $W/logs $W/base/datasets
@@ -21,7 +21,7 @@ n=$(grep -cE '(H100|A100).*, (79|8[0-9])[0-9]{3} MiB' <<<"$gpu" || true)
 [ "$n" -ge 2 ] || { echo "needs 2 H100 or A100 GPUs of 80 GB; found: $gpu" >&2; exit 2; }
 type=$(head -n 1 <<<"$gpu" | cut -d, -f1)
 [ -f $ROOT/GPU_TYPE ] || echo "$type" >$ROOT/GPU_TYPE
-[ "$(cat $ROOT/GPU_TYPE)" = "$type" ] || { echo "this node has $type, earlier jobs ran on $(cat $ROOT/GPU_TYPE): please use that type" >&2; exit 2; }
+[ "$(cat $ROOT/GPU_TYPE)" = "$type" ] || { echo "this node has $type, earlier jobs ran on $(cat $ROOT/GPU_TYPE): use that GPU type for all jobs" >&2; exit 2; }
 # the sandbox calls "apptainer"; on a machine with only singularity, a link under that name
 if ! command -v apptainer >/dev/null; then mkdir -p $W/bin; ln -sf "$(command -v singularity)" $W/bin/apptainer; export PATH=$W/bin:$PATH; fi
 { echo "machine $(hostname)  $(date -u '+%F %T') UTC"
