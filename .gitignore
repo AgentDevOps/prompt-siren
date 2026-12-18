@@ -58,6 +58,7 @@ venv/
 *.slurm
 # the experiments' Slurm job scripts are code (submitted by the scripts next to them)
 !latent_risk/experiments/*.slurm
+!latent_risk/experiments/rorqual/*.slurm
 *.log
 *.out
 /*.sh
@@ -113,3 +114,4 @@ id_ed25519*
 *.pfx
 paper_draft/
 hidden_states/
+paper_to_check/

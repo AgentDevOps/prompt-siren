@@ -17,14 +17,17 @@
 # target is reached (at most ATTEMPTS tries without progress). A cut already being resumed by
 # another process is skipped. Afterwards: cluster_replay.sh guided-report, as for a pull.
 #
-# Environment: TASKS [4 5 6]  PARALLEL [2] (cuts at a time)  CONCURRENCY [2] (replays per cut)
+# Environment: TODO [the guided bundle; guided2: truncated/cluster_replay/bundles/guided2.todo.tsv]
+#   TASKS [4 5 6 for the guided bundle, else all]  PARALLEL [2] (cuts at a time)  CONCURRENCY [2] (replays per cut)
 #   PART [1/1]  ATTEMPTS [3]  VLLM_PYTHON [~/envs/mini_swe/bin/python]  MAX_NUM_SEQS [PARALLEL x CONCURRENCY]
 #   PORT [8000]  LOGS [truncated/hidden_states/guided/p/local_logs]
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PYTHONPATH="latent_risk/experiments:latent_risk${PYTHONPATH:+:$PYTHONPATH}"
-TODO=truncated/cluster_replay/bundles/guided.todo.tsv
-TASKS="${TASKS:-4 5 6}" PARALLEL="${PARALLEL:-2}" CONCURRENCY="${CONCURRENCY:-2}" ATTEMPTS="${ATTEMPTS:-3}" PART="${PART:-1/1}"
+TODO="${TODO:-truncated/cluster_replay/bundles/guided.todo.tsv}"
+# Fir tasks 4-6 of the first bundle by default; any other todo list (e.g. guided2): all of it
+if [ "$TODO" = truncated/cluster_replay/bundles/guided.todo.tsv ]; then TASKS="${TASKS:-4 5 6}"; else TASKS="${TASKS:-0 1 2 3 4 5 6}"; fi
+TASKS="$TASKS" PARALLEL="${PARALLEL:-2}" CONCURRENCY="${CONCURRENCY:-2}" ATTEMPTS="${ATTEMPTS:-3}" PART="${PART:-1/1}"
 LOGS="${LOGS:-truncated/hidden_states/guided/p/local_logs}"
 
 case "${1:-}" in
@@ -66,17 +69,19 @@ def missing(rel: str, target: str) -> int:
 def replay(item: list[str]) -> str:
     rel, target = item
     cut = Path(rel)
-    completed, _, interrupted = ars.replay_state(cut)
+    completed = ars.replay_state(cut)[0]
     if completed >= int(target):
         return f"done   {rel} {completed}/{target}"
     if ars.being_replayed(cut.resolve()):
         return f"SKIP   {rel}: already being resumed by another process"
-    for run_dir in interrupted:  # otherwise `jobs resume` repeats them as checkpoints
-        parked = cut / "_interrupted" / run_dir.name
-        parked.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(run_dir), str(parked))
     log = Path(logs) / (rel.replace("/", "__") + ".log")
     for _ in range(int(attempts)):
+        # before every attempt, not only the first: an attempt can leave interrupted replays, and
+        # `jobs resume` would repeat them as checkpoints on top of the missing ones (2026-12-18)
+        for run_dir in ars.replay_state(cut)[2]:
+            parked = cut / "_interrupted" / run_dir.name
+            parked.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(run_dir), str(parked))
         command = ars.replay_command(sys.executable, cut, int(target) - completed, int(concurrency))
         with log.open("a") as handle:
             subprocess.call(command, stdout=handle, stderr=subprocess.STDOUT)

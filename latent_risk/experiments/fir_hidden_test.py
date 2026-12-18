@@ -44,7 +44,15 @@ def server_ids(args: argparse.Namespace) -> int:
         messages = record["messages"]
         record["ids"] = {}
         for name, count in [*record["starts"].items(), ("end", record["end"])]:
-            body = {"model": args.name, "messages": messages[:count], "add_generation_prompt": True}
+            # a run cut by the step limit ends with an agent message: that message is left open
+            # (Mistral's tokenizer accepts no other form), not followed by a generation prompt
+            last = messages[count - 1]["role"] == "assistant"
+            body = {
+                "model": args.name,
+                "messages": messages[:count],
+                "add_generation_prompt": not last,
+                "continue_final_message": last,
+            }
             record["ids"][name] = post(args.port, "/tokenize", body)["tokens"]
         wrong = [i for i, n in record["usage"].items() if len(record["ids"][i]) != n]
         last = max(record["starts"], key=int)

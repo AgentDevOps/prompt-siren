@@ -7,6 +7,8 @@
 #   sbatch --account=<GPU account> --export=ALL,BUNDLE=calibration,SMOKE=1 fir_replay.slurm   # smoke test: 1 cut, 1 replay
 #   (account and address: SLURM_ACCOUNT_GPU, SLURM_MAIL in cluster.local.env; fir_steer_submit.sh adds them)
 #
+#   REPO_DIR [$BASE/prompt-siren]  MODEL_DIR [$BASE/models/Qwen3.6-35B-A3B-AWQ]  TP [1]  MAX_LEN [65536] (Qwen bf16 replays: the bf16
+#   folder, 2 and the runs' context)
 # Environment: BUNDLE (todo list name, unpacked in $BASE/work)  SMOKE [0]  PARALLEL [3] (cuts at a
 # time)  CONCURRENCY [3] (replays per cut)  BASE [~/scratch/latent_replay]
 #   STEER_FILE [unset] (steering, experiment S: vector file, relative to $BASE/work; the vLLM server
@@ -28,14 +30,18 @@ CONCURRENCY=${CONCURRENCY:-3}
 TASK=${SLURM_ARRAY_TASK_ID:-0}
 COUNT=${SLURM_ARRAY_TASK_COUNT:-1}
 PORT=$((20000 + SLURM_JOB_ID % 20000))   # two jobs on one node never share a port
-MODEL_DIR=$BASE/models/Qwen3.6-35B-A3B-AWQ
+MODEL_DIR=${MODEL_DIR:-$BASE/models/Qwen3.6-35B-A3B-AWQ}
+REPO_DIR=${REPO_DIR:-$BASE/prompt-siren}  # code copy (the Qwen bf16 pilot: prompt-siren-screen, as its runs)
+TP=${TP:-1}  # tensor parallel; 2 for the bf16 weights (submit with --gpus-per-node=h100:2)
+TP_FLAGS=()
+(( TP > 1 )) && TP_FLAGS=(--disable-custom-all-reduce)  # as the local two-GPU server
 WORK_ROOT=$BASE/work
 TODO=$WORK_ROOT/$BUNDLE.todo.tsv
 LOGS=$BASE/logs/$BUNDLE
 NODE_TMP=${SLURM_TMPDIR:-/tmp/$USER/fir_replay_$SLURM_JOB_ID}
 mkdir -p "$LOGS" "$NODE_TMP"
 for path in "$MODEL_DIR" "$TODO" "$BASE/sif-images" "$BASE/datasets/swebench_lite.jsonl" \
-  "$BASE/prompt-siren/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml"; do
+  "$REPO_DIR/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml"; do
   [[ -e "$path" ]] || { echo "missing: $path" >&2; exit 2; }
 done
 
@@ -72,11 +78,11 @@ MAX_SEQS=$((PARALLEL * CONCURRENCY))
 VLLM_ENV=()
 if [[ -n "$STEER_FILE" ]]; then  # the plugin is on the server's PYTHONPATH only, not the worker's
   VLLM_ENV=(STEER_FILE="$STEER_FILE" STEER_MODE="${STEER_MODE:-ablate}"
-    PYTHONPATH="$BASE/prompt-siren/latent_risk/experiments/steer_plugin${PYTHONPATH:+:$PYTHONPATH}")
+    PYTHONPATH="$REPO_DIR/latent_risk/experiments/steer_plugin${PYTHONPATH:+:$PYTHONPATH}")
 fi
 env "${VLLM_ENV[@]}" "$BASE/env/bin/python" -m vllm.entrypoints.openai.api_server \
   --model "$NODE_TMP/model" --tokenizer "$NODE_TMP/model" --served-model-name qwen3.6-35b --host 127.0.0.1 --port "$PORT" \
-  --tensor-parallel-size 1 --max-model-len 65536 --gpu-memory-utilization 0.90 \
+  --tensor-parallel-size "$TP" --max-model-len "${MAX_LEN:-65536}" "${TP_FLAGS[@]}" --gpu-memory-utilization 0.90 \
   --max-num-seqs "$MAX_SEQS" --max-num-batched-tokens 4096 \
   --enable-auto-tool-choice --tool-call-parser qwen3_coder --enforce-eager \
   >"$LOGS/vllm-${SLURM_JOB_ID}_$TASK.log" 2>&1 &
@@ -99,14 +105,14 @@ fi
 
 # replays (the prompt-siren env)
 source "$BASE/env_siren/bin/activate"
-export PYTHONPATH="$BASE/prompt-siren/latent_risk/experiments:$BASE/prompt-siren/latent_risk${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$REPO_DIR/latent_risk/experiments:$REPO_DIR/latent_risk${PYTHONPATH:+:$PYTHONPATH}"
 EXTRA=()
 [[ "$SMOKE" == 1 ]] && EXTRA=(--limit 1 --max-target 1)
-python "$BASE/prompt-siren/latent_risk/experiments/fir_replay_worker.py" \
-  --todo "$TODO" --root "$WORK_ROOT" --repo "$BASE/prompt-siren" \
+python "$REPO_DIR/latent_risk/experiments/fir_replay_worker.py" \
+  --todo "$TODO" --root "$WORK_ROOT" --repo "$REPO_DIR" \
   --task-index "$TASK" --task-count "$COUNT" --parallel "$PARALLEL" --concurrency "$CONCURRENCY" \
   --port "$PORT" --sif-dir "$BASE/sif-images" --work-dir "$NODE_TMP/apptainer" \
   --dataset "$BASE/datasets/swebench_lite.jsonl" \
-  --agent-yaml "$BASE/prompt-siren/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml" \
+  --agent-yaml "$REPO_DIR/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml" \
   --mini-swe-src "$BASE/mini-swe-agent/src" --log-dir "$LOGS/replays" "${EXTRA[@]}"
 echo "[$(date)] worker finished"
