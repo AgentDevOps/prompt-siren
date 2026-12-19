@@ -51,6 +51,9 @@ JOB_PREFIX = "swebench_mini_swe_openai_gpt-5_6-luna_template_string_"
 MODEL_PREFIXES = {
     "gpt": JOB_PREFIX,
     "qwen": "swebench_mini_swe_hosted_vllm_qwen3_6-35b_template_string_",
+    # the same jobs' prefix: the Qwen bf16 re-collection (official weights), kept apart by its
+    # own manifest, state and chain folders (latent_risk/experiments/qwen_bf16_rorqual.sh)
+    "qwenbf16": "swebench_mini_swe_hosted_vllm_qwen3_6-35b_template_string_",
     "deepseek": "swebench_mini_swe_openrouter_deepseek_deepseek-v4_1-flash-1017_template_string_",
     "muse": "swebench_mini_swe_openrouter_meta_muse-spark-1_3-contributor_template_string_",
     "glm": "swebench_mini_swe_openrouter_z-ai_glm-5_3-flash_template_string_",

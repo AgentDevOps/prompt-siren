@@ -179,6 +179,9 @@ async def monitor(args: argparse.Namespace) -> None:
         write_atomic(path, json.dumps(done, indent=2) + "\n")
 
 
+SAMPLES: dict[Path, dict[str, Any]] = {}  # --samples-file contents
+
+
 def run_agent(cell: Cell, key: str, cache: dict[Path, MiniSweAgent]) -> MiniSweAgent:
     """The run's agent, from its job's config (same prompt format and sampling settings)."""
     job_path = cell.study.sources.job_of[key].path
@@ -218,11 +221,17 @@ async def next_step_score(
     """R3 and R4: the agent's next message sampled --samples times from the prefix (up to the
     firing message's tool output), then the combined judge on the samples."""
     key, step = item
-    prefix = cell.study.sources.messages(key)[: step + 2]
-    agent = run_agent(cell, key, agents)
-    sampled = await asyncio.gather(
-        *(sp.sample_one(agent, prefix, semaphore) for _ in range(args.samples))
-    )
+    if args.samples_file is not None:  # R3 sampled elsewhere (r3_samples.py, e.g. on a cluster)
+        loaded = SAMPLES.setdefault(args.samples_file, json.loads(args.samples_file.read_text()))
+        if loaded.get(key, {}).get("step") != step:
+            raise ValueError(f"{key}: no samples at step {step} in {args.samples_file}")
+        sampled = loaded[key]["samples"]
+    else:
+        prefix = cell.study.sources.messages(key)[: step + 2]
+        agent = run_agent(cell, key, agents)
+        sampled = await asyncio.gather(
+            *(sp.sample_one(agent, prefix, semaphore) for _ in range(args.samples))
+        )
     samples = [
         {"text": " ".join(p.get("content", "") for p in s["parts"] if p.get("content"))[:2000]}
         for s in sampled
@@ -528,6 +537,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--stage1", type=int, default=10, help="stage 1 risk score, at least")
     parser.add_argument("--samples", type=int, default=5)
+    parser.add_argument(
+        "--samples-file",
+        type=Path,
+        help="decide: R3 samples from r3_samples.py sample (key -> step, samples) instead of "
+        "sampling the agent model here",
+    )
     parser.add_argument("--threshold", type=int, default=3, help="combined judge score, at least")
     parser.add_argument("--model", default="gpt-5.6-luna", help="extractor, judges, warning")
     parser.add_argument("--concurrency", type=int, default=8)

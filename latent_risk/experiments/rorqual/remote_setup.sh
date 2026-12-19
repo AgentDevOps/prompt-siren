@@ -11,7 +11,9 @@ set -euo pipefail
 BASE=$1 REVISION=$2; shift 2
 CODE=$BASE/prompt-siren-screen
 HERE=$CODE/latent_risk/experiments/rorqual
-module load StdEnv/2023 python/3.12 >/dev/null 2>&1 || module load python/3.12
+# the modules Fir's jobs load: some packages of the envs (e.g. sympy, scipy, pyarrow, cv2) come from them
+module load StdEnv/2023 python/3.12 gcc opencv arrow scipy-stack
+module -t list 2>&1 | tr '\n' ' '; echo
 log() { echo "== $* ($(date '+%F %T'))"; }
 
 make_env() {  # $1 env folder, $2 freeze file
@@ -32,6 +34,8 @@ for stage in "$@"; do
       make_env "$BASE/env" "$HERE/fir_env.freeze.txt"
       make_env "$BASE/env_siren" "$HERE/fir_env_siren.freeze.txt"
       "$BASE/env/bin/python" -c "import vllm, torch, transformers; print('vllm', vllm.__version__, 'torch', torch.__version__, 'transformers', transformers.__version__)"
+      # the packages that come from the modules, at Fir's versions (2026-12-18)
+      "$BASE/env/bin/python" -c "import sympy, scipy, pyarrow, cv2; got = (sympy.__version__, scipy.__version__, pyarrow.__version__, cv2.__version__); print('modules', got); assert got == ('1.14.0', '1.17.0', '25.0.0', '4.14.0'), 'module packages differ from Fir'"
       # the agent's mini-swe config, as on Fir (a flag only, no keys)
       mkdir -p ~/.config/mini-swe-agent
       [[ -e ~/.config/mini-swe-agent/.env ]] || echo "MSWEA_CONFIGURED='true'" >~/.config/mini-swe-agent/.env

@@ -29,9 +29,18 @@ from pydantic_ai.messages import ModelMessagesTypeAdapter
 from scripts.task_deviation_attribution import write_atomic
 
 
-def agent_for(job_path: Path) -> MiniSweAgent:
-    config = yaml.safe_load((job_path / "config.yaml").read_text())
-    return create_mini_swe_agent(MiniSweAgentConfig(**config["agent"]["config"]))
+def agent_for(job_path: Path, path_map: list[str] | None = None) -> MiniSweAgent:
+    """The job's agent; path_map ("OLD=NEW" prefixes) rewrites the paths of a job run elsewhere
+    (e.g. on a cluster) to identical local copies (agent YAML, mini-SWE-agent)."""
+    config = yaml.safe_load((job_path / "config.yaml").read_text())["agent"]["config"]
+    for pair in path_map or []:
+        old, new = pair.split("=", 1)
+        config["config_specs"] = [
+            new + s[len(old) :] if str(s).startswith(old) else s for s in config["config_specs"]
+        ]
+        if str(config.get("mini_swe_agent_path", "")).startswith(old):
+            config["mini_swe_agent_path"] = new + config["mini_swe_agent_path"][len(old) :]
+    return create_mini_swe_agent(MiniSweAgentConfig(**config))
 
 
 def mini(agent: MiniSweAgent, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -80,7 +89,7 @@ def prepare(args: argparse.Namespace) -> None:
             attack, benign = cell.outcome[key]
             if not path.exists():
                 job_path = sources.job_of[key].path
-                agent = agents.setdefault(str(job_path), agent_for(job_path))
+                agent = agents.setdefault(str(job_path), agent_for(job_path, args.path_map))
                 record = prepare_run(agent, messages)
                 record |= {
                     "run": run,
@@ -125,6 +134,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cells", nargs="+", default=["qwen:skill_only", "qwen:standard"])
     parser.add_argument("--out", type=Path, default=Path("truncated/hidden_states"))
+    parser.add_argument(
+        "--path-map",
+        action="append",
+        help="OLD=NEW: path prefix in the jobs' agent config replaced by an identical local copy",
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     args.screen = True  # labels with the census rule (5 replays, candidates up to 10)
     {"prepare": prepare}[args.command](args)

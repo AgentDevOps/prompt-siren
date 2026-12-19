@@ -16,6 +16,8 @@
 #   latent_risk/experiments/qwen_bf16_states.sh pull     # states of every set -> their local folders
 #
 # Environment: SETS ["pilot:all awq_runs:labelled"]  PILOT_INPUT  PILOT_DEST [truncated/hidden_states_bf16_pilot]
+#   EXCLUDE [fc10610] (node to avoid; empty: none)  MAX_LEN [65536] (extractor context)
+#   FIR/FIR_BASE: the cluster (qwen_bf16_rorqual.sh states points them at Rorqual)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 X=latent_risk/experiments
@@ -23,10 +25,11 @@ source "$X/cluster_settings.sh"
 need FIR FIR_BASE
 REVISION=345d467b117d1fd5eda9b879a5988de9ae5f47a7  # Qwen/Qwen3.6-35B-A3B, checked 2026-12-18
 SETS="${SETS:-pilot:all awq_runs:labelled}"
+EXCLUDE="${EXCLUDE-fc10610}" MAX_LEN="${MAX_LEN:-65536}"
 AWQ_INPUT=truncated/hidden_states_bf16_awq_runs/input
 SSH_CM="ssh -o ControlMaster=auto -o ControlPath=$HOME/.ssh/cm-%r@%h-%p -o ControlPersist=12h -o ServerAliveInterval=60"
 WORK=$FIR_BASE/work/qwen_bf16
-login() { $SSH_CM -O check "$FIR" 2>/dev/null || { echo "Fir login (password, then MFA):"; $SSH_CM -fN "$FIR"; }; }
+login() { $SSH_CM -O check "$FIR" 2>/dev/null || { echo "login to $FIR (password, then MFA):"; $SSH_CM -fN "$FIR"; }; }
 on_fir() { $SSH_CM "$FIR" "bash -lc $(printf '%q' "$1")"; }
 input_of() { case "$1" in pilot) echo "${PILOT_INPUT:?set PILOT_INPUT (folder with runs/ and points.json)}" ;; awq_runs) echo "$AWQ_INPUT" ;; *) echo "unknown set $1" >&2; exit 2 ;; esac; }
 dest_of() { case "$1" in pilot) echo "${PILOT_DEST:-truncated/hidden_states_bf16_pilot}" ;; awq_runs) echo truncated/hidden_states_bf16_awq_runs ;; esac; }
@@ -76,8 +79,8 @@ PY
         echo \"qwen_bf16_dl: \$dl\"; dep=--dependency=afterok:\$dl
       fi
       ex=\$(sbatch --parsable --job-name=qwen_bf16_extract ${gpu[*]} \$dep --kill-on-invalid-dep=yes --time=03:00:00 \
-        --gpus-per-node=h100:2 --cpus-per-task=16 --mem=200G --exclude=fc10610 \
-        --export=ALL,BASE=$FIR_BASE,STAGE=extract,REVISION=$REVISION,SETS='$SETS' qwen_bf16_states.slurm)
+        --gpus-per-node=h100:2 --cpus-per-task=16 --mem=200G ${EXCLUDE:+--exclude=$EXCLUDE} \
+        --export=ALL,BASE=$FIR_BASE,STAGE=extract,REVISION=$REVISION,SETS='$SETS',MAX_LEN=$MAX_LEN qwen_bf16_states.slurm)
       echo \"qwen_bf16_extract: \$ex\""
     ;;
   logs)

@@ -14,6 +14,7 @@
 #   SAMPLES [5]  THRESHOLD [3]  REPLAYS [5]  MODEL [gpt-5.6-luna]  CONCURRENCY [8]
 #   REPLAY_CONCURRENCY [5]  OUT [truncated/end_to_end]  STATE [truncated/inserted_context/end_to_end]
 #   ENV_FILE [.env]  MANIFEST [rq3/dataset_v2/manifest.json]
+#   SAMPLES_FILE [unset] (decide: R3 samples from r3_samples.py instead of the agent model)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ENV_FILE="${ENV_FILE:-.env}"
@@ -31,6 +32,7 @@ ARGS=(--manifest "${MANIFEST:-rq3/dataset_v2/manifest.json}" --cells ${CELLS:-gp
   --model "${MODEL:-gpt-5.6-luna}" --concurrency "${CONCURRENCY:-8}"
   --replay-concurrency "${REPLAY_CONCURRENCY:-5}" --out "$OUT"
   --state "${STATE:-truncated/inserted_context/end_to_end}")
+[ -n "${SAMPLES_FILE:-}" ] && ARGS+=(--samples-file "$SAMPLES_FILE")
 PY=("${UV[@]}" python latent_risk/experiments/end_to_end.py)
 case "${1:-}" in
   plan|report) "${PY[@]}" "$1" "${ARGS[@]}" ;;

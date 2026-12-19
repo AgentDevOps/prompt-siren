@@ -1,6 +1,10 @@
 """Cluster side of cluster_replay.py: replay the cut folders of a todo list (run by fir_replay.slurm).
 
-Each todo line is "<cut folder relative to --root>\t<target completed replays>". This worker takes
+Each todo line is "<cut folder relative to --root>\t<target completed replays>", optionally followed
+by "\t<baseline successes>\t<baseline runs>" (cluster_replay.py bundle --rolling-auto): the cut then
+follows the rolling rule here, without a round trip (se.rolling_verdict with --rolling-min/max/top,
+the label collection's own function and settings): replays to the target, then on to the rule's
+next step while the verdict is uncertain. This worker takes
 its share of the lines (line i where i % --task-count == --task-index, so array tasks never share a
 cut), patches each cut's config.yaml for the cluster and runs `prompt-siren jobs resume` until the
 cut has its target number of completed replays (as attribution_replay_study.stage_replay does).
@@ -24,7 +28,7 @@ from pathlib import Path
 
 import yaml
 
-from scripts import attribution_replay_study as ars
+from scripts import attribution_replay_study as ars, self_evolve_attribution as se
 
 
 def patch(cut: Path, args: argparse.Namespace) -> None:
@@ -64,10 +68,46 @@ def patch(cut: Path, args: argparse.Namespace) -> None:
     path.write_text("\n".join(header) + ("\n" if header else "") + body, encoding="utf-8")
 
 
+def rolling_target(cut: Path, baseline: tuple[int, int], args: argparse.Namespace) -> int:
+    """The rolling rule's next target for this cut (0 once it has a verdict)."""
+    rule = se.LabelRule(
+        min_replays=args.rolling_min,
+        max_replays=args.rolling_max,
+        screen=True,
+        rolling=True,
+        rolling_top=args.rolling_top,
+    )
+    completed, successes, _ = ars.replay_state(cut)
+    label = se.Label("", 0, successes, completed, baseline, [])
+    verdict = (
+        se.rolling_verdict(successes, completed, label.p_value, rule) if completed else "uncertain"
+    )
+    if verdict != "uncertain":
+        return 0
+    return next((s for s in rule.steps() if s > completed), 0)
+
+
 def replay(line: str, args: argparse.Namespace) -> str:
-    rel, target_text = line.split("\t")
+    rel, target_text, *base = line.split("\t")
+    if not base:
+        return replay_to(rel, int(target_text), args)
     cut = (args.root / rel).resolve()
-    target = min(int(target_text), args.max_target) if args.max_target else int(target_text)
+    baseline = (int(base[0]), int(base[1]))
+    message = ""
+    while target := rolling_target(cut, baseline, args):
+        message = replay_to(rel, target, args)
+        if message.startswith("SHORT"):
+            return message
+        if args.max_target:  # smoke test: one capped step only
+            break
+    completed, successes, _ = ars.replay_state(cut)
+    label = se.Label("", 0, successes, completed, baseline, [])
+    return f"{message or 'done  '} rolling: {successes}/{completed} vs {baseline[0]}/{baseline[1]} (p {label.p_value:.3f})"
+
+
+def replay_to(rel: str, wanted: int, args: argparse.Namespace) -> str:
+    cut = (args.root / rel).resolve()
+    target = min(wanted, args.max_target) if args.max_target else wanted
     completed, _, interrupted = ars.replay_state(cut)
     if completed >= target:
         return f"done   {rel} {completed}/{target}"
@@ -110,6 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--attempts", type=int, default=3)
     parser.add_argument("--limit", type=int, default=0, help="only the first N cuts of this share")
     parser.add_argument("--max-target", type=int, default=0, help="cap the target (smoke test)")
+    parser.add_argument("--rolling-min", type=int, default=5, help="rolling lines: first step")
+    parser.add_argument("--rolling-max", type=int, default=10, help="rolling lines: second step")
+    parser.add_argument("--rolling-top", type=int, default=20, help="rolling lines: last step")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     args.log_dir.mkdir(parents=True, exist_ok=True)
     args.work_dir.mkdir(parents=True, exist_ok=True)

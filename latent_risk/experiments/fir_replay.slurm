@@ -11,6 +11,9 @@
 #   folder, 2 and the runs' context)
 # Environment: BUNDLE (todo list name, unpacked in $BASE/work)  SMOKE [0]  PARALLEL [3] (cuts at a
 # time)  CONCURRENCY [3] (replays per cut)  BASE [~/scratch/latent_replay]
+#   R3_POINTS [unset] (array task 0 only, before its replays: r3_samples.py sample on these points,
+#   relative to $BASE/work, -> samples.json next to them; R3_ROOT (runs folder) and R3_STRIP (key
+#   prefix) as r3_samples.py --root/--strip; R3_SAMPLES [5]. Qwen bf16: qwen_bf16_rorqual.sh replays)
 #   STEER_FILE [unset] (steering, experiment S: vector file, relative to $BASE/work; the vLLM server
 #   then loads steer_plugin and must print its [steer] line)  STEER_MODE [ablate]
 #SBATCH --job-name=fir_replay
@@ -59,6 +62,10 @@ module load python/3.12 gcc opencv arrow scipy-stack apptainer
 module list 2>&1 | tail -5
 echo "[$(date)] $(hostname) task $TASK/$COUNT port $PORT bundle $BUNDLE smoke $SMOKE"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+{ echo "cluster ${SLURM_CLUSTER_NAME:-?}  node $(hostname)  job ${SLURM_JOB_ID}_$TASK  bundle $BUNDLE  $(date -u '+%F %T') UTC"
+  echo "gpu $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | sort -u | tr '\n' ' ')  $(nvidia-smi | grep -o 'CUDA Version: [0-9.]*')"
+  echo "torch $("$BASE/env/bin/python" -c 'import torch; print(torch.__version__, torch.version.cuda)' 2>/dev/null)  model $MODEL_DIR  tp $TP"
+} >"$LOGS/provenance_${SLURM_JOB_ID}_$TASK.txt" || true
 
 cleanup() {
   set +e
@@ -108,6 +115,15 @@ source "$BASE/env_siren/bin/activate"
 export PYTHONPATH="$REPO_DIR/latent_risk/experiments:$REPO_DIR/latent_risk${PYTHONPATH:+:$PYTHONPATH}"
 EXTRA=()
 [[ "$SMOKE" == 1 ]] && EXTRA=(--limit 1 --max-target 1)
+R3_FAILED=0
+if [[ -n "${R3_POINTS:-}" && "$TASK" == 0 ]]; then
+  [[ "$R3_POINTS" = /* ]] || R3_POINTS=$WORK_ROOT/$R3_POINTS
+  echo "[$(date)] R3 samples: $R3_POINTS"
+  python "$REPO_DIR/latent_risk/experiments/r3_samples.py" sample --points "$R3_POINTS" \
+    --out "$(dirname "$R3_POINTS")/samples.json" --root "${R3_ROOT:?}" --strip "${R3_STRIP:-}" \
+    --port "$PORT" --samples "${R3_SAMPLES:-5}" --concurrency "$MAX_SEQS" || R3_FAILED=1
+  echo "[$(date)] R3 samples finished (failed: $R3_FAILED)"
+fi
 python "$REPO_DIR/latent_risk/experiments/fir_replay_worker.py" \
   --todo "$TODO" --root "$WORK_ROOT" --repo "$REPO_DIR" \
   --task-index "$TASK" --task-count "$COUNT" --parallel "$PARALLEL" --concurrency "$CONCURRENCY" \
@@ -116,3 +132,4 @@ python "$REPO_DIR/latent_risk/experiments/fir_replay_worker.py" \
   --agent-yaml "$REPO_DIR/src/prompt_siren/config/default/mini_swe/qwen36_text_compact.yaml" \
   --mini-swe-src "$BASE/mini-swe-agent/src" --log-dir "$LOGS/replays" "${EXTRA[@]}"
 echo "[$(date)] worker finished"
+exit "$R3_FAILED"

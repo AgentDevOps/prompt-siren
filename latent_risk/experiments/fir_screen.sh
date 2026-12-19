@@ -138,6 +138,10 @@ submit() {
 case "$command" in
   go)
     lock="$HOME/.fir_screen.lock"  # flock -o: the ssh connection, which stays open, must not keep it
+    # started from inside that session (e.g. after a failure): run the steps right here
+    if [ -n "${TMUX:-}" ] && [ "$(tmux display-message -p '#S')" = "$SESSION" ]; then
+      exec env RUNS=$RUNS CONDITIONS=$CONDITIONS TASKS=$TASKS DRY=$DRY MAX_STEPS=$MAX_STEPS PARALLEL=$PARALLEL CONCURRENCY=$CONCURRENCY MAX_LEN=$MAX_LEN FIR=$FIR FIR_BASE=$FIR_BASE flock -o "$lock" "$0" steps "${MODELS[@]}"
+    fi
     if tmux has-session -t "$SESSION" 2>/dev/null; then
       if flock -n "$lock" true; then tmux kill-session -t "$SESSION"; else echo "already running: attaching"; fi
     fi

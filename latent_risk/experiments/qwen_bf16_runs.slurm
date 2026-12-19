@@ -32,6 +32,7 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
   echo "cluster ${SLURM_CLUSTER_NAME:-?}  node $(hostname)  job ${SLURM_JOB_ID}_$TASK  $(date -u '+%F %T') UTC"
   echo "gpu $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader | sort -u | tr '\n' ' ')"
   echo "cuda $(nvidia-smi | grep -o 'CUDA Version: [0-9.]*')  torch-cuda $("$BASE/env/bin/python" -c 'import torch; print(torch.version.cuda)' 2>/dev/null)"
+  echo "modules $(module -t list 2>&1 | sort | tr '\n' ' ')"
   echo "env $("$BASE/env/bin/pip" freeze --all 2>/dev/null | grep -v '^-e ' | sha256sum | cut -c1-16)  env_siren $("$BASE/env_siren/bin/pip" freeze --all 2>/dev/null | grep -v '^-e ' | sha256sum | cut -c1-16)"
 } >"$ROOT/provenance_${SLURM_JOB_ID}_$TASK.txt"
 cat "$ROOT/provenance_${SLURM_JOB_ID}_$TASK.txt"
@@ -44,8 +45,9 @@ cleanup() {
 trap cleanup EXIT
 echo "[$(date)] copying the weights to the local disk"
 rsync -a --exclude='.cache' "$MODEL_DIR/" "$NODE_TMP/model/"
+# PYTHONPATH is kept: the modules provide sympy, scipy, pyarrow and cv2 to this env (as in fir_replay.slurm)
 export VLLM_ENGINE_READY_TIMEOUT_S=1800 VLLM_HOST_IP=127.0.0.1 NCCL_SOCKET_IFNAME=lo GLOO_SOCKET_IFNAME=lo
-env -u PYTHONPATH "$BASE/env/bin/python" -m vllm.entrypoints.openai.api_server \
+"$BASE/env/bin/python" -m vllm.entrypoints.openai.api_server \
   --model "$NODE_TMP/model" --served-model-name "$NAME" --host 127.0.0.1 --port "$PORT" \
   --tensor-parallel-size 2 --max-model-len "${MAX_LEN:-65536}" \
   --gpu-memory-utilization 0.95 --max-num-seqs $((PARALLEL * CONCURRENCY)) \

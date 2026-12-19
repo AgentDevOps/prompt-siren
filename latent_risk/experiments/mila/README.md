@@ -35,6 +35,13 @@ software stack.
 | `run_pilot.sh` | `<models_dir> <envs_dir> <work_dir> <transfer_dir> [smoke]` | vLLM server on 2 GPUs, then the runs (or one run with `smoke`); resumable; writes a provenance file (machine, GPU type, driver, CUDA, environment and lock hashes, commit ids) | `RUNS_DONE` |
 | `pack_results.sh` | `<work_dir>` | one archive of the runs and logs, with its sha256 | |
 
+Replays of saved trajectories (after the runs):
+
+| Script | Arguments | What it does | Ends with |
+| --- | --- | --- | --- |
+| `run_replays.sh` | `<models_dir> <envs_dir> <work_dir> <transfer_dir> <bundle_root> <name>` | vLLM server on 2 H100 with the flags of `fir_replay.slurm`, then `fir_replay_worker.py` on the bundle's todo list (lines with a baseline follow the rolling rule, 5 -> 10 -> 20 replays, inside the job); resumable; writes a provenance file (machine, GPU, driver, CUDA, vLLM environment hash, torch version, agent Python version, lock hash, commit ids) | `REPLAYS_DONE` |
+| `pack_replays.sh` | `<work_dir> <bundle_root> <name>` | one archive of the replayed cut folders and their logs, with its sha256 | |
+
 `run_pilot.sh` runs inside a GPU allocation (2 GPUs of 80 GB, about 16 CPU cores, 120 GB RAM). After
 an interruption, the same command continues with the missing runs only. It stops if the GPU type
 differs from the one recorded by the first job.

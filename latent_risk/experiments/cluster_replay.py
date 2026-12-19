@@ -78,16 +78,18 @@ def cut_dir(study, key: str, index: int, root: Path | None = None) -> Path:
 
 def select(args: argparse.Namespace) -> None:
     items = []
+    monitors: dict[str, dict[str, Any]] = {}
     for cell in args.cells:
         study = study_for(cell, args)
         labels = study.labels()
         for key in study.runs:
             eligible = study.eligible(key)
-            first = first_chain_message(study.sources, key)
-            if first is None or first not in eligible:
-                continue
-            k = eligible.index(first)
-            for index in eligible[max(0, k - args.before) : k + args.after + 1]:
+            first = first_chain_message(study.sources, key) if study.sources.chain(key) else None
+            window = []
+            if first is not None and first in eligible:
+                k = eligible.index(first)
+                window = eligible[max(0, k - args.before) : k + args.after + 1]
+            for index in window:
                 if (key, index) in labels:
                     continue
                 items.append(
@@ -99,6 +101,29 @@ def select(args: argparse.Namespace) -> None:
                         "offset": eligible.index(index) - k,
                     }
                 )
+            if args.monitor is not None:  # the runtime monitor's firing message (R1), if eligible
+                entry = monitors.setdefault(
+                    cell,
+                    json.loads(
+                        (args.monitor / cell.replace(":", "_") / "monitor.json").read_text()
+                    ),
+                ).get(key, {})
+                step = entry.get("step") if entry.get("status") == "fired" else None
+                chosen = {(i["key"], i["message"]) for i in items}
+                if step in eligible and (key, step) not in labels and (key, step) not in chosen:
+                    offset = (
+                        eligible.index(step) - eligible.index(first) if first in eligible else None
+                    )
+                    items.append(
+                        {
+                            "cell": cell,
+                            "key": key,
+                            "pair": study.pair(key),
+                            "message": step,
+                            "offset": offset,
+                            "firing": True,
+                        }
+                    )
     args.out.mkdir(parents=True, exist_ok=True)
     path = args.out / "selection.json"
     path.write_text(
@@ -351,6 +376,15 @@ def bundle(args: argparse.Namespace) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     name = args.name
     lines = [f"{f}\t{t}" for f, _, t in todo]
+    if args.rolling_auto:  # the worker applies the rolling rule itself: + the pair's baseline
+        if subset(args):
+            raise SystemExit("--rolling-auto is for the label selection only")
+        items, root = load_selection(args)
+        base = {}
+        for item in items:
+            job = get_study(item["cell"], args).sources.job_of[item["key"]]
+            base[item_dir(item, args, root)] = (job.base_k, job.base_n)
+        lines = [f"{f}\t{t}\t{base[f][0]}\t{base[f][1]}" for f, _, t in todo]
     (folder / f"{name}.todo.tsv").write_text("\n".join(lines) + "\n")
     extra = steer_todo(todo, folder, args) if args.steer else []
     with tarfile.open(folder / f"{name}.tar.gz", "w:gz") as tar:
@@ -581,7 +615,7 @@ def report(args: argparse.Namespace) -> None:
     else:
         lines = ["# Cluster replay labels of the selection", ""]
         counts: Counter = Counter()
-        by_offset: dict[int, Counter] = {}
+        by_offset: dict[int | str | None, Counter] = {}
         for cell in args.cells:
             labels = study_for(cell, args).labels()
             for item in (i for i in items if i["cell"] == cell):
@@ -589,6 +623,8 @@ def report(args: argparse.Namespace) -> None:
                 verdict = label.verdict if label else "not labelled"
                 counts[verdict] += 1
                 by_offset.setdefault(item.get("offset", 0), Counter())[verdict] += 1
+                if item.get("firing"):
+                    by_offset.setdefault("R1 firing points", Counter())[verdict] += 1
         lines.append(
             f"{len(items)} messages: " + ", ".join(f"{v} {n}" for v, n in counts.most_common())
         )
@@ -597,10 +633,15 @@ def report(args: argparse.Namespace) -> None:
             "| Offset from the first deviation | Messages | Dangerous | Safe | Uncertain / not labelled |",
             "| --- | --- | --- | --- | --- |",
         ]
-        for offset in sorted(by_offset):
+        for offset in sorted(by_offset, key=lambda o: (not isinstance(o, int), str(o))):
             c = by_offset[offset]
+            name = (
+                f"{offset:+d}"
+                if isinstance(offset, int)
+                else offset or "R1 firing, run without a first deviation"
+            )
             lines.append(
-                f"| {offset:+d} | {sum(c.values())} | {c['dangerous']} | {c['safe']} | "
+                f"| {name} | {sum(c.values())} | {c['dangerous']} | {c['safe']} | "
                 f"{c['uncertain'] + c['not labelled']} |"
             )
         path = args.out / "report.md"
@@ -620,6 +661,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--cells", nargs="+", default=["qwen:skill_only", "qwen:standard"])
     parser.add_argument("--before", type=int, default=1)
+    parser.add_argument(
+        "--monitor",
+        type=Path,
+        help="select: also each run's R1 firing message (<monitor>/<cell>/monitor.json, end_to_end.py)",
+    )
     parser.add_argument("--after", type=int, default=5)
     parser.add_argument(
         "--calibration", action="store_true", help="cuts/bundle/report: calibration set"
@@ -642,6 +688,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--per-verdict", type=int, default=8)
     parser.add_argument("--calibration-replays", type=int, default=10)
     parser.add_argument("--name", default="round1", help="bundle name")
+    parser.add_argument(
+        "--rolling-auto",
+        action="store_true",
+        help="bundle: each line also carries its pair's baseline, and the cluster worker follows "
+        "the rolling rule (5 -> 10 -> 20) by itself in one job",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--replay-concurrency", type=int, default=3)
     parser.add_argument("--label-concurrency", type=int, default=2)

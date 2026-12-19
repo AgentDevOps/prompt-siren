@@ -6,6 +6,7 @@
 #                  (the vLLM of the Qwen replays, with the patched FLA GDN kernel), bfloat16 as the
 #                  model comes. SETS="name:mode ...": each set is $BASE/work/qwen_bf16/<name>/ with
 #                  runs/ and points.json (copied from astra3); its states go to states/ there.
+#                  MAX_LEN [65536]: the extractor's context (the bf16 runs reach 98,304).
 #SBATCH --output=/home/%u/scratch/latent_replay/logs/%x-%j.out
 #SBATCH --mail-type=END,FAIL
 set -euo pipefail
@@ -57,10 +58,10 @@ PY
     for set in $SETS; do
       name=${set%%:*} mode=${set#*:}
       echo "[$(date)] set $name, mode $mode"
-      PYTHONPATH="$WORK/code" VLLM_ALLOW_INSECURE_SERIALIZATION=1 VLLM_HOST_IP=127.0.0.1 \
+      PYTHONPATH="$WORK/code:${PYTHONPATH:-}" VLLM_ALLOW_INSECURE_SERIALIZATION=1 VLLM_HOST_IP=127.0.0.1 \
         NCCL_SOCKET_IFNAME=lo GLOO_SOCKET_IFNAME=lo \
         "$BASE/env/bin/python" hidden_states_extract.py --model-dir "$NODE_TMP/model" --out "$WORK/$name" \
-        --mode "$mode" 2>&1 | tee -a "$WORK/$name/extract.log"
+        --mode "$mode" --max-model-len "${MAX_LEN:-65536}" 2>&1 | tee -a "$WORK/$name/extract.log"
       total=$(find "$WORK/$name/runs" -name '*.json' | wc -l)
       done=$(find "$WORK/$name/states" -name '*.npz' 2>/dev/null | wc -l)
       echo "[$(date)] set $name: states for $done of $total runs"
